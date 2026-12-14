@@ -21,31 +21,31 @@ export function StatCard({
 }: StatCardProps) {
   const cardContent = (
     <>
-      <div className="flex items-center justify-between gap-3 mb-4">
-        <span className="text-sm font-medium text-slate-600 group-hover:text-slate-900 transition-colors">
+      <div className="flex items-start justify-between gap-2 mb-2.5">
+        <span className="text-[13px] sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors leading-snug min-w-0">
           {label}
         </span>
-        <div className="w-9 h-9 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-700 group-hover:bg-indigo-50 group-hover:border-indigo-200 group-hover:text-indigo-600 transition-colors shrink-0">
+        <div className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center text-slate-700 group-hover:bg-indigo-50 group-hover:border-indigo-200 group-hover:text-indigo-600 transition-colors shrink-0">
           {icon}
         </div>
       </div>
 
       {loading ? (
         <div
-          className="h-9 w-20 rounded-md bg-slate-200/80 animate-pulse mb-2"
+          className="h-8 w-16 rounded-md bg-slate-200/80 animate-pulse mb-1.5"
           aria-label={`Loading ${label}`}
         />
       ) : (
-        <div className="font-mono text-3xl font-semibold tracking-tight text-slate-900 tabular-nums mb-2">
+        <div className="font-mono text-2xl sm:text-[26px] font-semibold tracking-tight text-slate-900 tabular-nums mb-1.5">
           {value.toLocaleString('en-US')}
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-xs text-slate-500">{helperText}</p>
+      <div className="flex items-end justify-between gap-2 min-w-0">
+        <p className="text-[13px] text-slate-600 leading-snug min-w-0">{helperText}</p>
         {to && (
           <ArrowUpRight
-            className="w-3.5 h-3.5 text-slate-300 group-hover:text-indigo-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0"
+            className="w-4 h-4 text-slate-500 group-hover:text-indigo-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0"
             aria-hidden="true"
           />
         )}
@@ -58,7 +58,7 @@ export function StatCard({
       <Link
         to={to}
         aria-label={`${label}: ${loading ? 'Loading' : value.toLocaleString('en-US')}. View in CRM`}
-        className="group block bg-white border border-slate-200 rounded-xl p-6 transition-all duration-150 hover:border-indigo-300 hover:shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
+        className="group block min-w-0 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 transition-all duration-150 hover:border-indigo-300 hover:shadow-sm cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
       >
         {cardContent}
       </Link>
@@ -66,7 +66,7 @@ export function StatCard({
   }
 
   return (
-    <div className="group bg-white border border-slate-200 rounded-xl p-6 transition-colors hover:border-slate-300">
+    <div className="group min-w-0 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 transition-colors hover:border-slate-300">
       {cardContent}
     </div>
   );

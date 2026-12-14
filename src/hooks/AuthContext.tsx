@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useEffect, useState } from 'react';
-import { User, onAuthStateChanged } from 'firebase/auth';
+import { User, getRedirectResult, onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import { syncUserProfile } from '../services/userService';
 import { AuthContextValue } from '../types/auth';
@@ -43,6 +43,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
   }, []);
 
   useEffect(() => {
+    void getRedirectResult(auth).catch((error) => {
+      console.error('Google redirect sign-in error:', error);
+    });
+
     const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser);
       setAuthReady(true);

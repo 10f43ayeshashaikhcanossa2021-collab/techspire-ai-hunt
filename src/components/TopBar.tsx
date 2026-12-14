@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { RefObject, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
@@ -16,6 +16,7 @@ interface TopBarProps {
   email: string;
   profileLoading?: boolean;
   onMenuOpen: () => void;
+  menuButtonRef: RefObject<HTMLButtonElement | null>;
   onLogout: () => Promise<void>;
   loggingOut: boolean;
 }
@@ -26,12 +27,14 @@ export function TopBar({
   email,
   profileLoading = false,
   onMenuOpen,
+  menuButtonRef,
   onLogout,
   loggingOut,
 }: TopBarProps) {
   const navigate = useNavigate();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!dropdownOpen) {
@@ -49,7 +52,9 @@ export function TopBar({
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        event.preventDefault();
         setDropdownOpen(false);
+        triggerRef.current?.focus();
       }
     };
 
@@ -76,19 +81,20 @@ export function TopBar({
   };
 
   return (
-    <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 shrink-0">
-      <div className="flex items-center gap-3 min-w-0">
+    <header className="h-16 bg-white border-b border-slate-200 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-3 shrink-0">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <button
+          ref={menuButtonRef}
           type="button"
           onClick={onMenuOpen}
           aria-label="Open navigation menu"
-          className="lg:hidden p-2 -ml-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+          className="lg:hidden min-w-[44px] min-h-[44px] w-11 h-11 inline-flex items-center justify-center rounded-lg text-slate-700 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
         >
-          <Menu className="w-5 h-5" />
+          <Menu className="w-5 h-5 pointer-events-none" aria-hidden="true" />
         </button>
 
         <div className="flex items-center gap-2 text-sm min-w-0">
-          <span className="text-slate-500 hidden sm:inline whitespace-nowrap">Workspace</span>
+          <span className="text-slate-600 hidden sm:inline whitespace-nowrap">Workspace</span>
           <span className="text-slate-300 hidden sm:inline" aria-hidden="true">
             /
           </span>
@@ -100,12 +106,13 @@ export function TopBar({
 
       <div className="relative flex items-center shrink-0" ref={dropdownRef}>
         <button
+          ref={triggerRef}
           type="button"
           onClick={() => setDropdownOpen((prev) => !prev)}
           aria-expanded={dropdownOpen}
           aria-haspopup="menu"
           aria-label="Open user profile menu"
-          className="flex items-center gap-2.5 rounded-full sm:rounded-lg border border-transparent hover:border-slate-200 hover:bg-slate-50 p-1 sm:px-2.5 sm:py-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+          className="min-h-[44px] min-w-[44px] flex items-center justify-center gap-2.5 rounded-lg border border-transparent hover:border-slate-200 hover:bg-slate-50 px-2 py-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600 focus-visible:ring-offset-2"
         >
           {profileLoading ? (
             <>
@@ -123,8 +130,8 @@ export function TopBar({
             </>
           )}
           <ChevronDown
-            className={`w-4 h-4 text-slate-400 transition-transform duration-150 shrink-0 ${
-              dropdownOpen ? 'rotate-180 text-slate-600' : ''
+            className={`w-4 h-4 text-slate-600 transition-transform duration-150 shrink-0 ${
+              dropdownOpen ? 'rotate-180 text-slate-900' : ''
             }`}
             aria-hidden="true"
           />
@@ -134,18 +141,20 @@ export function TopBar({
           <div
             role="menu"
             aria-label="User account menu"
-            className="absolute right-0 top-full mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-50"
+            className="absolute right-0 top-full mt-2 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-50"
           >
             <div className="px-4 py-3 border-b border-slate-100">
               {profileLoading ? (
                 <div className="space-y-1.5">
                   <div className="h-4 w-28 rounded bg-slate-200 animate-pulse" />
-                  <div className="h-3 w-40 rounded bg-slate-100 animate-pulse" />
+                  <div className="h-3.5 w-40 rounded bg-slate-100 animate-pulse" />
                 </div>
               ) : (
                 <>
                   <p className="text-sm font-semibold text-slate-900 truncate">{displayName}</p>
-                  <p className="text-xs text-slate-500 truncate mt-0.5">{email || 'No email on record'}</p>
+                  <p className="text-[13px] text-slate-600 truncate mt-0.5">
+                    {email || 'No email on record'}
+                  </p>
                 </>
               )}
             </div>
@@ -155,9 +164,9 @@ export function TopBar({
                 type="button"
                 role="menuitem"
                 onClick={() => handleNavigate('/profile')}
-                className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors text-left cursor-pointer"
+                className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors text-left cursor-pointer focus-visible:outline-none focus-visible:bg-slate-100 focus-visible:text-slate-900"
               >
-                <UserIcon className="w-4 h-4 text-slate-400 shrink-0" />
+                <UserIcon className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
                 <span>My Profile</span>
               </button>
 
@@ -165,9 +174,9 @@ export function TopBar({
                 type="button"
                 role="menuitem"
                 onClick={() => handleNavigate('/settings')}
-                className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors text-left cursor-pointer"
+                className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 hover:text-slate-900 transition-colors text-left cursor-pointer focus-visible:outline-none focus-visible:bg-slate-100 focus-visible:text-slate-900"
               >
-                <Settings className="w-4 h-4 text-slate-400 shrink-0" />
+                <Settings className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
                 <span>Settings</span>
               </button>
             </div>
@@ -178,12 +187,12 @@ export function TopBar({
                 role="menuitem"
                 onClick={handleSignOutClick}
                 disabled={loggingOut}
-                className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-red-600 hover:bg-red-50 transition-colors text-left cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                className="w-full min-h-[44px] flex items-center gap-2.5 px-4 py-2 text-sm text-red-700 hover:bg-red-50 transition-colors text-left cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:bg-red-50"
               >
                 {loggingOut ? (
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
                 ) : (
-                  <LogOut className="w-4 h-4 shrink-0" />
+                  <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
                 )}
                 <span>{loggingOut ? 'Signing out...' : 'Sign Out'}</span>
               </button>

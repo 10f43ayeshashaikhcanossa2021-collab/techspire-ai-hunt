@@ -87,11 +87,24 @@ export function mapFirebaseAuthError(error: unknown): string {
       case 'auth/network-request-failed':
         return 'Network error while contacting authentication services. Check your connection.';
       case 'auth/operation-not-allowed':
-        return 'Email/Password authentication is not yet enabled in the Firebase Console for this project. Enable it under Authentication > Sign-in method, or sign in with Google.';
+        return 'This sign-in method is not enabled in the Firebase Console for this project. Enable it under Authentication → Sign-in method.';
+      case 'auth/unauthorized-domain': {
+        const host =
+          typeof window !== 'undefined' && window.location?.hostname
+            ? window.location.hostname
+            : 'this domain';
+        return `Google Sign-In is blocked on "${host}" because it is not authorized in Firebase. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
+      }
+      case 'auth/cancelled-popup-request':
+        return 'Sign-in was interrupted by another popup request. Please try again.';
       case 'auth/popup-closed-by-user':
         return 'Sign-in popup was closed before completing authentication.';
       case 'auth/popup-blocked':
         return 'Sign-in popup was blocked by your browser. Please allow popups for this site.';
+      case 'auth/account-exists-with-different-credential':
+        return 'An account already exists with this email using a different sign-in method. Sign in with your original method first.';
+      case 'auth/user-disabled':
+        return 'This user account has been disabled. Contact your workspace administrator.';
       case 'auth/requires-recent-login':
         return 'For your security, please sign out and sign back in before completing this action.';
       default:

@@ -5,9 +5,10 @@ interface LogoProps {
 
 export function Logo({ variant = 'dark', compact = false }: LogoProps) {
   const titleColor = variant === 'light' ? 'text-white' : 'text-slate-900';
+  const subtitleColor = variant === 'light' ? 'text-slate-300' : 'text-slate-600';
 
   return (
-    <div className="inline-flex items-center gap-3 select-none shrink-0">
+    <div className="inline-flex items-center gap-2.5 select-none min-w-0 max-w-full">
       <div className="w-9 h-9 rounded-lg bg-indigo-600 flex items-center justify-center shrink-0">
         <svg
           width="20"
@@ -32,9 +33,14 @@ export function Logo({ variant = 'dark', compact = false }: LogoProps) {
         </svg>
       </div>
       {!compact && (
-        <span className={`font-display text-base font-bold tracking-tight whitespace-nowrap ${titleColor}`}>
-          TechSpire AI Sales Hunter
-        </span>
+        <div className="min-w-0 leading-tight">
+          <span className={`block font-display text-base font-bold tracking-tight truncate ${titleColor}`}>
+            TechSpire
+          </span>
+          <span className={`block text-[11px] font-medium tracking-normal truncate ${subtitleColor}`}>
+            AI Sales Hunter
+          </span>
+        </div>
       )}
     </div>
   );

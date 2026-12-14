@@ -2,7 +2,7 @@ import { Timestamp } from 'firebase/firestore';
 
 export function formatFirestoreDate(value: Timestamp | Date | string | null | undefined): string {
   if (!value) {
-    return 'Not yet synced';
+    return 'Not saved yet';
   }
   let date: Date;
   if (value instanceof Timestamp) {

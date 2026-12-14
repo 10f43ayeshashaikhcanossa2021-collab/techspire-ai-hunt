@@ -12,7 +12,7 @@ export interface NavItem {
   id: NavRouteId;
   label: string;
   path: string;
-  phase: 'Phase 1' | 'Phase 2+';
+  comingSoon?: boolean;
   description: string;
 }
 
@@ -21,56 +21,53 @@ export const SIDEBAR_NAV_ITEMS: NavItem[] = [
     id: 'dashboard',
     label: 'Dashboard',
     path: '/dashboard',
-    phase: 'Phase 1',
-    description: 'Workspace overview, pipeline metrics, and quick actions.',
+    description: 'Overview of your leads and workspace setup.',
   },
   {
     id: 'find-leads',
     label: 'Find Leads',
     path: '/find-leads',
-    phase: 'Phase 2+',
-    description: 'Discover B2B prospects by industry, geography, and company profile.',
+    comingSoon: true,
+    description: 'Search for B2B prospects by industry, location, and company size.',
   },
   {
     id: 'campaigns',
     label: 'Campaigns',
     path: '/campaigns',
-    phase: 'Phase 2+',
-    description: 'Organize targeted prospecting campaigns and outreach sequences.',
+    comingSoon: true,
+    description: 'Organize prospecting campaigns and outreach sequences.',
   },
   {
     id: 'ai-research',
     label: 'AI Research',
     path: '/ai-research',
-    phase: 'Phase 2+',
-    description: 'Analyze company websites and uncover sales opportunities with Gemini.',
+    comingSoon: true,
+    description: 'Analyze business websites and spot sales opportunities.',
   },
   {
     id: 'sales-pitches',
     label: 'Sales Pitches',
     path: '/sales-pitches',
-    phase: 'Phase 2+',
-    description: 'Generate personalized outreach pitches tailored to each prospect.',
+    comingSoon: true,
+    description: 'Draft tailored outreach messages for each prospect.',
   },
   {
     id: 'crm',
     label: 'CRM',
     path: '/crm',
-    phase: 'Phase 2+',
-    description: 'Track lead stages, notes, and deal conversion progress.',
+    description: 'Track lead stages and follow-up progress.',
   },
   {
     id: 'analytics',
     label: 'Analytics',
     path: '/analytics',
-    phase: 'Phase 2+',
-    description: 'Monitor reply rates, conversion velocity, and campaign performance.',
+    comingSoon: true,
+    description: 'Monitor reply rates and campaign performance.',
   },
   {
     id: 'settings',
     label: 'Settings',
     path: '/settings',
-    phase: 'Phase 1',
-    description: 'Manage account profile, security, and Firebase configuration status.',
+    description: 'Manage your profile details, password, and active session.',
   },
 ];

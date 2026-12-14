@@ -9,6 +9,7 @@ import {
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
 } from 'firebase/auth';
@@ -17,9 +18,15 @@ import { LoginCredentials, RegisterPayload } from '../types/auth';
 import { sanitizeText } from '../utils/validation';
 import { syncUserProfile } from './userService';
 
-async function applyAuthPersistence(rememberMe: boolean): Promise<void> {
+let lastAppliedRememberMe: boolean | null = true;
+
+export async function applyAuthPersistence(rememberMe: boolean): Promise<void> {
+  if (lastAppliedRememberMe === rememberMe) {
+    return;
+  }
   const persistence = rememberMe ? browserLocalPersistence : browserSessionPersistence;
   await setPersistence(auth, persistence);
+  lastAppliedRememberMe = rememberMe;
 }
 
 export async function registerWithEmail(payload: RegisterPayload): Promise<User> {
@@ -47,12 +54,42 @@ export async function loginWithEmail(credentials: LoginCredentials): Promise<Use
   return credential.user;
 }
 
-export async function loginWithGoogle(rememberMe = true): Promise<User> {
-  await applyAuthPersistence(rememberMe);
+function isTopLevelWindow(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    return window.self === window.top;
+  } catch {
+    return false;
+  }
+}
+
+export async function loginWithGoogle(rememberMe = true): Promise<User | null> {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const credential = await signInWithPopup(auth, provider);
-  return credential.user;
+
+  // Only adjust persistence synchronously before popup if it differs from current state
+  if (lastAppliedRememberMe !== rememberMe) {
+    await applyAuthPersistence(rememberMe);
+  }
+
+  try {
+    const credential = await signInWithPopup(auth, provider);
+    return credential.user;
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+
+    if (code === 'auth/popup-blocked' && isTopLevelWindow()) {
+      await signInWithRedirect(auth, provider);
+      return null;
+    }
+
+    throw error;
+  }
 }
 
 export async function sendPasswordReset(email: string): Promise<void> {
