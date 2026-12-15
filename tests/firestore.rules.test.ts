@@ -45,6 +45,7 @@ test('firestore.rules covers every collection defined in firebase-blueprint.json
     'deals',
     'proposals',
     'duplicate_decisions',
+    'ai_usage',
   ];
 
   for (const col of expectedCollections) {

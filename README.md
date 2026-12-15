@@ -1,6 +1,6 @@
 # TechSpire AI Sales Hunter
 
-**Specification Alignment:** TechSpire AI Sales Hunter – 7-Week Development Tracker, Version 1.0
+**Specification Alignment:** TechSpire AI Sales Hunter – 8-Phase Development Roadmap, Version 1.0
 
 TechSpire AI Sales Hunter is an AI-assisted B2B lead discovery, website research, lead scoring, personalised sales pitch generation, and manual CRM management platform built with **Next.js App Router (TypeScript)**, **Tailwind CSS v4**, **Firebase Authentication & Cloud Firestore**, **OpenStreetMap / Overpass API**, **Cheerio**, and **Google Gemini (`@google/genai`)**.
 
@@ -46,20 +46,28 @@ NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 
 GEMINI_API_KEY=
+GEMINI_MODEL=gemini-2.5-flash
 OVERPASS_API_URL=https://overpass-api.de/api/interpreter
 NOMINATIM_USER_AGENT=TechSpireAISalesHunter/1.0
+CRAWLER_USER_AGENT=TechSpireBot/1.0 (+https://techspire.example/bot; contact@techspire.example)
 ```
 
 Never expose `GEMINI_API_KEY` in `NEXT_PUBLIC_*` variables.
 
-### Firebase Console Checklist
-1. Enable **Email/Password** and **Google** sign-in providers under **Firebase Console -> Authentication -> Sign-in method**.
-2. Add your local (`localhost`) and production hosting domains under **Authentication -> Settings -> Authorized domains** for Google Sign-In popups.
-3. Review and deploy `firestore.rules` to your Firestore database before sharing with external users.
+### Security Best Practices: API Key Restriction & App Check
+1. **HTTP Referrer Restrictions:** In Google Cloud Console -> APIs & Services -> Credentials, restrict your Firebase Web API key (`NEXT_PUBLIC_FIREBASE_API_KEY`) to your authorized domain referrers (e.g. `https://yourdomain.com/*`).
+2. **Firebase App Check:** Enable App Check in the Firebase Console (using reCAPTCHA Enterprise or debug tokens for development) to protect backend resources from unauthorized abuse.
 
 ---
 
-## 4. Core Workflow
+## 4. Known Limitations
+1. **Manual Outreach Only:** To maintain compliance and prevent spam, TechSpire intentionally does not provide automated emailing or bulk messaging connectors; founders must manually review, edit, and send pitches.
+2. **Third-Party Website Rate Limits:** Website research crawls target public endpoints with strict per-domain concurrency limits and `robots.txt` enforcement. Sites blocking automated requests or heavily rate-limiting crawlers will return partial audit data.
+3. **OpenStreetMap Coverage:** Lead discovery relies on OpenStreetMap (Overpass API). Rural or sparsely mapped regions may have fewer business listings compared to Google Maps.
+
+---
+
+## 5. Core Workflow
 
 `CREATE CAMPAIGN -> DISCOVER BUSINESSES -> SAVE & DEDUPLICATE -> WEBSITE RESEARCH -> GEMINI AI ANALYSIS -> LEAD SCORING -> AI SALES PITCHES (SHORT / PROFESSIONAL / FRIENDLY) -> FOUNDER REVIEW, EDIT & COPY -> MANUAL CONTACT & CRM`
 
@@ -73,7 +81,7 @@ Never expose `GEMINI_API_KEY` in `NEXT_PUBLIC_*` variables.
 
 ---
 
-## 5. Local Development & Testing
+## 6. Local Development & Testing
 
 ```bash
 npm install

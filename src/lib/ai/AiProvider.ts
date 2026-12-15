@@ -1,0 +1,242 @@
+import { GoogleGenAI, Type } from '@google/genai';
+import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
+
+export interface AiUsageRecord {
+  id: string;
+  organisation_id: string;
+  actor_id: string;
+  lead_id?: string | null;
+  provider: string;
+  model: string;
+  prompt_version: string;
+  call_type: 'analysis' | 'pitch' | 'verifier';
+  latency_ms: number;
+  tokens_used: number;
+  status: 'success' | 'error';
+  error?: string | null;
+  created_at: string;
+}
+
+export interface AiStructuredRequest {
+  systemInstruction: string;
+  prompt: string;
+  schema?: any;
+  temperature?: number;
+  promptVersion?: string;
+  callType: 'analysis' | 'pitch' | 'verifier';
+  organisationId: string;
+  actorId: string;
+  leadId?: string | null;
+}
+
+export interface AiStructuredResult<T> {
+  data: T;
+  rawText: string;
+  provider: string;
+  model: string;
+  promptVersion: string;
+  latencyMs: number;
+  tokensUsed: number;
+}
+
+export interface AiProvider {
+  generateStructured<T>(req: AiStructuredRequest): Promise<AiStructuredResult<T>>;
+}
+
+export const DAILY_ORG_AI_CALL_LIMIT = 100;
+
+export class GeminiAiProvider implements AiProvider {
+  private readonly defaultModel: string;
+
+  constructor(private readonly db?: FirestoreRestClient) {
+    this.defaultModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  }
+
+  async checkOrgAiLimit(organisationId: string): Promise<void> {
+    if (!this.db) return;
+
+    // Check usage within the last 24 hours
+    const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    try {
+      const recentCalls = await this.db.listByOrg<AiUsageRecord>('ai_usage', organisationId, {
+        where: { organisation_id: organisationId },
+        limit: DAILY_ORG_AI_CALL_LIMIT + 5,
+      });
+
+      const todayCalls = recentCalls.filter((c) => c.created_at >= oneDayAgo);
+      if (todayCalls.length >= DAILY_ORG_AI_CALL_LIMIT) {
+        throw new Error(
+          `Daily AI call limit (${DAILY_ORG_AI_CALL_LIMIT} calls/day) exceeded for this organisation. Reset in 24 hours.`
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('limit')) {
+        throw err;
+      }
+      // If collection doesn't exist yet or query fails, allow proceed
+    }
+  }
+
+  async logAiUsage(params: {
+    organisationId: string;
+    actorId: string;
+    leadId?: string | null;
+    model: string;
+    promptVersion: string;
+    callType: 'analysis' | 'pitch' | 'verifier';
+    latencyMs: number;
+    tokensUsed: number;
+    status: 'success' | 'error';
+    error?: string | null;
+  }): Promise<void> {
+    if (!this.db) return;
+    try {
+      await this.db.createDoc<AiUsageRecord>(
+        'ai_usage',
+        {
+          organisation_id: params.organisationId,
+          actor_id: params.actorId,
+          lead_id: params.leadId ?? null,
+          provider: 'gemini',
+          model: params.model,
+          prompt_version: params.promptVersion,
+          call_type: params.callType,
+          latency_ms: params.latencyMs,
+          tokens_used: params.tokensUsed,
+          status: params.status,
+          error: params.error ?? null,
+          created_at: new Date().toISOString(),
+        },
+        { hasUpdatedAt: false }
+      );
+    } catch (err) {
+      console.warn('Failed to record ai_usage entry:', err);
+    }
+  }
+
+  async generateStructured<T>(req: AiStructuredRequest): Promise<AiStructuredResult<T>> {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new Error('GEMINI_API_KEY is not configured on the server.');
+    }
+
+    await this.checkOrgAiLimit(req.organisationId);
+
+    const modelName = this.defaultModel;
+    const promptVersion = req.promptVersion || 'v1.0';
+    const startTime = Date.now();
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    // Transient error retry logic (max 1 retry)
+    let lastError: Error | null = null;
+    let response: any = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await ai.models.generateContent({
+          model: modelName,
+          contents: req.prompt,
+          config: {
+            systemInstruction: req.systemInstruction,
+            temperature: req.temperature ?? 0.2,
+            responseMimeType: 'application/json',
+            ...(req.schema ? { responseSchema: req.schema } : {}),
+          },
+        });
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        // Retry only on transient errors
+        const isTransient = /503|429|RESOURCE_EXHAUSTED|UNAVAILABLE|timeout|ECONNRESET/i.test(
+          lastError.message
+        );
+        if (!isTransient || attempt === 1) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+
+    const latencyMs = Date.now() - startTime;
+
+    if (lastError || !response) {
+      await this.logAiUsage({
+        organisationId: req.organisationId,
+        actorId: req.actorId,
+        leadId: req.leadId,
+        model: modelName,
+        promptVersion,
+        callType: req.callType,
+        latencyMs,
+        tokensUsed: 0,
+        status: 'error',
+        error: lastError?.message || 'Empty response from AI',
+      });
+      throw lastError || new Error('Empty response from AI provider.');
+    }
+
+    const rawText = response.text || '';
+    const tokensUsed =
+      response.usageMetadata?.totalTokenCount ||
+      (response.usageMetadata?.promptTokenCount || 0) + (response.usageMetadata?.candidatesTokenCount || 0);
+
+    let parsedData: T;
+    try {
+      parsedData = JSON.parse(rawText) as T;
+    } catch (parseErr) {
+      await this.logAiUsage({
+        organisationId: req.organisationId,
+        actorId: req.actorId,
+        leadId: req.leadId,
+        model: modelName,
+        promptVersion,
+        callType: req.callType,
+        latencyMs,
+        tokensUsed,
+        status: 'error',
+        error: `JSON parse error: ${parseErr instanceof Error ? parseErr.message : 'Invalid JSON'}`,
+      });
+      throw new Error(`AI generated invalid JSON: ${rawText.slice(0, 200)}`);
+    }
+
+    await this.logAiUsage({
+      organisationId: req.organisationId,
+      actorId: req.actorId,
+      leadId: req.leadId,
+      model: modelName,
+      promptVersion,
+      callType: req.callType,
+      latencyMs,
+      tokensUsed,
+      status: 'success',
+    });
+
+    return {
+      data: parsedData,
+      rawText,
+      provider: 'gemini',
+      model: modelName,
+      promptVersion,
+      latencyMs,
+      tokensUsed,
+    };
+  }
+}
+
+export class MockAiProvider implements AiProvider {
+  constructor(private readonly mockData: any) {}
+
+  async generateStructured<T>(req: AiStructuredRequest): Promise<AiStructuredResult<T>> {
+    return {
+      data: this.mockData as T,
+      rawText: JSON.stringify(this.mockData),
+      provider: 'mock',
+      model: 'mock-model',
+      promptVersion: req.promptVersion || 'v1.0',
+      latencyMs: 50,
+      tokensUsed: 120,
+    };
+  }
+}

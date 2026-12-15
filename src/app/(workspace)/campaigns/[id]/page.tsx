@@ -8,12 +8,14 @@ import {
   ArrowLeft,
   ExternalLink,
   History,
+  Loader2,
   Pause,
   Pencil,
   Play,
   Save,
   Search,
   X,
+  Zap,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -45,6 +47,8 @@ export default function CampaignDetailPage() {
   const [jobs, setJobs] = useState<DiscoveryJob[]>([]);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [loading, setLoading] = useState(true);
+  const [runningPipeline, setRunningPipeline] = useState(false);
+  const [pipelineProgress, setPipelineProgress] = useState<string | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -181,6 +185,41 @@ export default function CampaignDetailPage() {
     }
   };
 
+  const handleRunPipeline = async () => {
+    if (!campaign) return;
+    setRunningPipeline(true);
+    setPipelineProgress(`Running full pipeline across ${leads.length} lead(s)...`);
+    try {
+      const res = await apiFetch(`/api/campaigns/${campaign.id}/run-pipeline`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast({
+          title: 'Pipeline notice',
+          description: data.error || 'Failed to complete pipeline.',
+          variant: 'error',
+        });
+      } else {
+        toast({
+          title: 'Pipeline Completed',
+          description: `Processed ${data.processed_count} lead(s) through research, scoring, and pitch drafting.`,
+          variant: 'success',
+        });
+        void loadData();
+      }
+    } catch (err) {
+      toast({
+        title: 'Pipeline error',
+        description: err instanceof Error ? err.message : 'Error executing pipeline.',
+        variant: 'error',
+      });
+    } finally {
+      setRunningPipeline(false);
+      setPipelineProgress(null);
+    }
+  };
+
   if (loading) {
     return <Card className="h-48 animate-pulse bg-slate-100" />;
   }
@@ -236,14 +275,42 @@ export default function CampaignDetailPage() {
               {campaign.status === 'archived' ? 'Restore' : 'Archive'}
             </Button>
             <Link href={`/find-leads?campaign_id=${campaign.id}`}>
-              <Button>
+              <Button variant="outline">
                 <Search className="w-4 h-4" />
                 Discover Leads
               </Button>
             </Link>
+            <Button
+              onClick={handleRunPipeline}
+              disabled={runningPipeline || campaign.status === 'paused' || campaign.status === 'archived' || leads.length === 0}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white"
+            >
+              {runningPipeline ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Running Pipeline...
+                </>
+              ) : (
+                <>
+                  <Zap className="w-4 h-4" />
+                  Run Pipeline
+                </>
+              )}
+            </Button>
           </>
         }
       />
+
+      {pipelineProgress && (
+        <Card className="border-indigo-300 bg-indigo-50/50">
+          <CardContent className="p-4 flex items-center gap-3">
+            <Loader2 className="w-5 h-5 animate-spin text-indigo-600" />
+            <div className="text-sm font-medium text-indigo-900">
+              {pipelineProgress}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {editing && (
         <Card className="border-indigo-200">

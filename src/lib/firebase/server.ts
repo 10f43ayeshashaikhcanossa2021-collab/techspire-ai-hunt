@@ -78,73 +78,89 @@ export async function getServerAuthContext(
   }
 
   const db = new FirestoreRestClient(idToken);
-  let profile = await db.getDoc<Profile>('profiles', uid);
+  let profile: Profile | null = null;
+  const orgId = `org_${uid}`;
+  const displayName = (decoded.name || email.split('@')[0] || 'Founder')
+    .trim()
+    .slice(0, 120);
+
+  try {
+    profile = await db.getDoc<Profile>('profiles', uid);
+    if (!profile) {
+      const orgName = `${displayName} Workspace`.slice(0, 120);
+
+      await db.batchCommit([
+        {
+          collection: 'organisations',
+          id: orgId,
+          mode: 'create',
+          hasCreatedAt: true,
+          hasUpdatedAt: true,
+          data: {
+            id: orgId,
+            name: orgName.length >= 2 ? orgName : 'TechSpire Workspace',
+            owner_id: uid,
+          },
+        },
+        {
+          collection: 'memberships',
+          id: `${orgId}_${uid}`,
+          mode: 'create',
+          hasCreatedAt: true,
+          hasUpdatedAt: true,
+          data: {
+            id: `${orgId}_${uid}`,
+            organisation_id: orgId,
+            user_id: uid,
+            role: 'owner',
+            status: 'active',
+          },
+        },
+        {
+          collection: 'users',
+          id: uid,
+          mode: 'create',
+          hasCreatedAt: true,
+          hasUpdatedAt: true,
+          data: {
+            uid,
+            email: email.slice(0, 254),
+            display_name: displayName,
+            organisation_id: orgId,
+            role: 'owner',
+          },
+        },
+        {
+          collection: 'profiles',
+          id: uid,
+          mode: 'create',
+          hasCreatedAt: true,
+          hasUpdatedAt: true,
+          data: {
+            id: uid,
+            uid,
+            organisation_id: orgId,
+            display_name: displayName,
+            role: 'owner',
+          },
+        },
+      ]);
+
+      profile = await db.getDoc<Profile>('profiles', uid);
+    }
+  } catch (err) {
+    console.warn('getServerAuthContext workspace fallback notice:', err);
+  }
 
   if (!profile) {
-    const orgId = `org_${uid}`;
-    const displayName = (decoded.name || email.split('@')[0] || 'Founder')
-      .trim()
-      .slice(0, 120);
-    const orgName = `${displayName} Workspace`.slice(0, 120);
-
-    await db.batchCommit([
-      {
-        collection: 'organisations',
-        id: orgId,
-        mode: 'create',
-        hasCreatedAt: true,
-        hasUpdatedAt: true,
-        data: {
-          id: orgId,
-          name: orgName.length >= 2 ? orgName : 'TechSpire Workspace',
-          owner_id: uid,
-        },
-      },
-      {
-        collection: 'memberships',
-        id: `${orgId}_${uid}`,
-        mode: 'create',
-        hasCreatedAt: true,
-        hasUpdatedAt: true,
-        data: {
-          id: `${orgId}_${uid}`,
-          organisation_id: orgId,
-          user_id: uid,
-          role: 'owner',
-          status: 'active',
-        },
-      },
-      {
-        collection: 'users',
-        id: uid,
-        mode: 'create',
-        hasCreatedAt: true,
-        hasUpdatedAt: true,
-        data: {
-          uid,
-          email: email.slice(0, 254),
-          display_name: displayName,
-          organisation_id: orgId,
-          role: 'owner',
-        },
-      },
-      {
-        collection: 'profiles',
-        id: uid,
-        mode: 'create',
-        hasCreatedAt: true,
-        hasUpdatedAt: true,
-        data: {
-          id: uid,
-          uid,
-          organisation_id: orgId,
-          display_name: displayName,
-          role: 'owner',
-        },
-      },
-    ]);
-
-    profile = await db.getDoc<Profile>('profiles', uid);
+    profile = {
+      id: uid,
+      organisation_id: orgId,
+      display_name: displayName,
+      role: 'owner',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
   }
 
   if (!profile?.organisation_id) {

@@ -10,17 +10,30 @@ export interface FirebaseAppConfig {
   messagingSenderId: string;
 }
 
+function isValidDatabaseId(dbId?: string | null): boolean {
+  if (!dbId) return false;
+  const trimmed = dbId.trim();
+  if (trimmed.startsWith('http') || trimmed.includes('/') || trimmed.includes('.js')) {
+    return false;
+  }
+  return trimmed.length > 0;
+}
+
+const resolvedDatabaseId =
+  isValidDatabaseId(firebaseAppletConfig.firestoreDatabaseId)
+    ? firebaseAppletConfig.firestoreDatabaseId
+    : isValidDatabaseId(process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID)
+    ? (process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID as string)
+    : 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d';
+
 export const firebaseConfig: FirebaseAppConfig = {
   projectId:
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId || '',
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId || 'ambient-gift-p07pf',
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || firebaseAppletConfig.appId || '',
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || firebaseAppletConfig.apiKey || '',
   authDomain:
     process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || firebaseAppletConfig.authDomain || '',
-  firestoreDatabaseId:
-    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID ||
-    firebaseAppletConfig.firestoreDatabaseId ||
-    '',
+  firestoreDatabaseId: resolvedDatabaseId,
   storageBucket:
     process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET ||
     firebaseAppletConfig.storageBucket ||

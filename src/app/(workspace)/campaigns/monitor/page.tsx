@@ -120,7 +120,7 @@ export default function CampaignMonitorPage() {
                 {jobs.map((job) => (
                   <TableRow key={job.id}>
                     <TableCell className="font-medium capitalize">
-                      {job.provider.replace('_', ' ')}
+                      {job.provider ? job.provider.replace('_', ' ') : job.job_type || 'job'}
                     </TableCell>
                     <TableCell>
                       <Badge

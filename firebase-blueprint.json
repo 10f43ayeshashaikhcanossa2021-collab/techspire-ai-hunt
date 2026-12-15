@@ -352,6 +352,27 @@
         "created_at": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "organisation_id", "campaign_id", "primary_lead_id", "duplicate_payload", "match_reasons", "decision", "decided_by", "created_at"]
+    },
+    "AiUsage": {
+      "title": "AiUsage",
+      "description": "Log of AI generation calls for quota and auditing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actor_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lead_id": { "type": "string", "maxLength": 128 },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "prompt_version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "call_type": { "type": "string", "enum": ["analysis", "pitch", "verifier"] },
+        "latency_ms": { "type": "number", "minimum": 0, "maximum": 120000 },
+        "tokens_used": { "type": "number", "minimum": 0, "maximum": 500000 },
+        "status": { "type": "string", "enum": ["success", "error"] },
+        "error": { "type": "string", "maxLength": 1000 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "actor_id", "provider", "model", "prompt_version", "call_type", "status", "created_at"]
     }
   },
   "firestore": {
@@ -422,6 +443,10 @@
     "/duplicate_decisions/{decisionId}": {
       "schema": { "$ref": "#/entities/DuplicateDecision" },
       "description": "Deduplication audit records isolated by organisation_id."
+    },
+    "/ai_usage/{usageId}": {
+      "schema": { "$ref": "#/entities/AiUsage" },
+      "description": "Log of AI generation calls for quota and auditing isolated by organisation_id."
     }
   }
 }

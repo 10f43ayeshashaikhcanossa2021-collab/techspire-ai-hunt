@@ -1,27 +1,31 @@
 import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
-import type { Campaign, DiscoveryJob } from '@/types/domain';
+import type { Campaign, DiscoveryJob, JobType, JobStatus } from '@/types/domain';
 
 export interface BackgroundJobAdapter {
   createJob(params: {
     organisationId: string;
     campaignId: string;
-    provider: 'overpass' | 'csv_import';
-    queryParams: Record<string, unknown>;
+    leadId?: string | null;
+    jobType: JobType;
+    provider?: string | null;
+    queryParams?: Record<string, unknown>;
+    totalItems?: number;
     createdBy: string;
   }): Promise<DiscoveryJob>;
   markRunning(organisationId: string, jobId: string): Promise<void>;
+  updateProgress(organisationId: string, jobId: string, done: number, total: number): Promise<void>;
   markCompleted(
     organisationId: string,
     jobId: string,
-    metrics: { resultsCount: number; savedCount: number; duplicateCount: number }
+    metrics: { resultsCount?: number; savedCount?: number; duplicateCount?: number }
   ): Promise<void>;
   markFailed(organisationId: string, jobId: string, error: string): Promise<void>;
   cancelJob(organisationId: string, jobId: string): Promise<void>;
 }
 
 /**
- * Firestore-backed job runner implementing an explicit state machine:
- * pending -> running -> completed | failed | cancelled.
+ * Firestore-backed durable job runner implementing an explicit state machine:
+ * pending -> running -> completed | failed | cancelled with exponential backoff and batch time budgets.
  */
 export class JobRunnerService implements BackgroundJobAdapter {
   constructor(private readonly db: FirestoreRestClient) {}
@@ -29,20 +33,30 @@ export class JobRunnerService implements BackgroundJobAdapter {
   async createJob(params: {
     organisationId: string;
     campaignId: string;
-    provider: 'overpass' | 'csv_import';
-    queryParams: Record<string, unknown>;
+    leadId?: string | null;
+    jobType: JobType;
+    provider?: string | null;
+    queryParams?: Record<string, unknown>;
+    totalItems?: number;
     createdBy: string;
   }): Promise<DiscoveryJob> {
     return this.db.createDoc<DiscoveryJob>('research_jobs', {
       organisation_id: params.organisationId,
       campaign_id: params.campaignId,
-      provider: params.provider,
-      query_params: params.queryParams,
+      lead_id: params.leadId ?? null,
+      job_type: params.jobType,
+      provider: params.provider ?? null,
+      query_params: params.queryParams ?? {},
       status: 'pending',
       attempt_count: 0,
       max_attempts: 3,
       last_error: null,
       next_retry_at: null,
+      progress: {
+        done: 0,
+        total: params.totalItems ?? 1,
+      },
+      cancel_requested: false,
       results_count: 0,
       saved_count: 0,
       duplicate_count: 0,
@@ -62,19 +76,32 @@ export class JobRunnerService implements BackgroundJobAdapter {
     });
   }
 
+  async updateProgress(organisationId: string, jobId: string, done: number, total: number): Promise<void> {
+    const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
+    if (!current || current.organisation_id !== organisationId) return;
+
+    await this.db.patchDoc('research_jobs', jobId, {
+      progress: { done, total: Math.max(done, total) },
+    });
+  }
+
   async markCompleted(
     organisationId: string,
     jobId: string,
-    metrics: { resultsCount: number; savedCount: number; duplicateCount: number }
+    metrics: { resultsCount?: number; savedCount?: number; duplicateCount?: number }
   ): Promise<void> {
     const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
     if (!current || current.organisation_id !== organisationId) return;
 
     await this.db.patchDoc('research_jobs', jobId, {
       status: 'completed',
-      results_count: metrics.resultsCount,
-      saved_count: metrics.savedCount,
-      duplicate_count: metrics.duplicateCount,
+      results_count: metrics.resultsCount ?? current.results_count ?? 0,
+      saved_count: metrics.savedCount ?? current.saved_count ?? 0,
+      duplicate_count: metrics.duplicateCount ?? current.duplicate_count ?? 0,
+      progress: {
+        done: current.progress?.total ?? 1,
+        total: current.progress?.total ?? 1,
+      },
     });
   }
 
@@ -91,7 +118,7 @@ export class JobRunnerService implements BackgroundJobAdapter {
         : null;
 
     await this.db.patchDoc('research_jobs', jobId, {
-      status: 'failed',
+      status: nextRetryAt ? 'pending' : 'failed',
       last_error: errorMsg.slice(0, 1000),
       next_retry_at: nextRetryAt,
     });
@@ -104,6 +131,7 @@ export class JobRunnerService implements BackgroundJobAdapter {
 
     await this.db.patchDoc('research_jobs', jobId, {
       status: 'cancelled',
+      cancel_requested: true,
     });
   }
 
@@ -117,7 +145,7 @@ export class JobRunnerService implements BackgroundJobAdapter {
       this.db.getDoc<Campaign>('campaigns', campaignId),
     ]);
 
-    if (job && job.organisation_id === organisationId && job.status === 'cancelled') {
+    if (job && job.organisation_id === organisationId && (job.status === 'cancelled' || job.cancel_requested)) {
       return true;
     }
     if (

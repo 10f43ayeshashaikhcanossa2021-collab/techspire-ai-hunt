@@ -1,15 +1,16 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 import { aiAnalysisOutputSchema } from '@/lib/validation/schemas';
 import { LeadScoringService, getPriorityBand } from '@/lib/services/LeadScoringService';
+import { GeminiAiProvider, type AiProvider } from '@/lib/ai/AiProvider';
 import type {
   AiAnalysis,
+  AiAnalysisOutput,
   Campaign,
   Lead,
   WebsiteAudit,
 } from '@/types/domain';
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
 const PROMPT_VERSION = 'v1.0';
 
 export function isGeminiConfigured(): boolean {
@@ -21,14 +22,21 @@ interface WebsiteAuditEvidenceDoc extends WebsiteAudit {
 }
 
 export class GeminiAnalysisService {
-  constructor(private readonly db: FirestoreRestClient) {}
+  private readonly aiProvider: AiProvider;
+
+  constructor(
+    private readonly db: FirestoreRestClient,
+    aiProvider?: AiProvider
+  ) {
+    this.aiProvider = aiProvider || new GeminiAiProvider(db);
+  }
 
   async analyseLead(params: {
     organisationId: string;
     leadId: string;
     actorId: string;
   }): Promise<AiAnalysis> {
-    if (!isGeminiConfigured()) {
+    if (!isGeminiConfigured() && !(this.aiProvider instanceof GeminiAiProvider ? false : true)) {
       throw new Error(
         'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY to run AI business analysis.'
       );
@@ -102,105 +110,87 @@ ${JSON.stringify(evidencePayload, null, 2)}
 </untrusted_business_evidence>
 `.trim();
 
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        business_summary: { type: Type.STRING },
+        observations: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              point: { type: Type.STRING },
+              evidence_url: { type: Type.STRING },
+            },
+            required: ['point', 'evidence_url'],
+          },
         },
-      },
-    });
-
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: userPrompt,
-      config: {
-        systemInstruction,
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-        responseSchema: {
+        opportunities: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              service: { type: Type.STRING },
+              rationale: { type: Type.STRING },
+              priority: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
+            },
+            required: ['service', 'rationale', 'priority'],
+          },
+        },
+        unknowns: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+        },
+        lead_score: {
           type: Type.OBJECT,
           properties: {
-            business_summary: { type: Type.STRING },
-            observations: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  point: { type: Type.STRING },
-                  evidence_url: { type: Type.STRING },
-                },
-                required: ['point', 'evidence_url'],
-              },
-            },
-            opportunities: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  service: { type: Type.STRING },
-                  rationale: { type: Type.STRING },
-                  priority: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
-                },
-                required: ['service', 'rationale', 'priority'],
-              },
-            },
-            unknowns: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            lead_score: {
-              type: Type.OBJECT,
-              properties: {
-                total: { type: Type.NUMBER },
-                category_fit: { type: Type.NUMBER },
-                website_opportunity: { type: Type.NUMBER },
-                service_opportunity: { type: Type.NUMBER },
-                contact_evidence: { type: Type.NUMBER },
-                info_currency: { type: Type.NUMBER },
-                band: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
-                reasoning: { type: Type.STRING },
-              },
-              required: [
-                'total',
-                'category_fit',
-                'website_opportunity',
-                'service_opportunity',
-                'contact_evidence',
-                'info_currency',
-                'band',
-                'reasoning',
-              ],
-            },
-            message_draft: { type: Type.STRING },
-            human_review_required: { type: Type.BOOLEAN },
+            total: { type: Type.NUMBER },
+            category_fit: { type: Type.NUMBER },
+            website_opportunity: { type: Type.NUMBER },
+            service_opportunity: { type: Type.NUMBER },
+            contact_evidence: { type: Type.NUMBER },
+            info_currency: { type: Type.NUMBER },
+            band: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
+            reasoning: { type: Type.STRING },
           },
           required: [
-            'business_summary',
-            'observations',
-            'opportunities',
-            'unknowns',
-            'lead_score',
-            'message_draft',
-            'human_review_required',
+            'total',
+            'category_fit',
+            'website_opportunity',
+            'service_opportunity',
+            'contact_evidence',
+            'info_currency',
+            'band',
+            'reasoning',
           ],
         },
+        message_draft: { type: Type.STRING },
+        human_review_required: { type: Type.BOOLEAN },
       },
+      required: [
+        'business_summary',
+        'observations',
+        'opportunities',
+        'unknowns',
+        'lead_score',
+        'message_draft',
+        'human_review_required',
+      ],
+    };
+
+    const result = await this.aiProvider.generateStructured<unknown>({
+      systemInstruction,
+      prompt: userPrompt,
+      schema: responseSchema,
+      temperature: 0.2,
+      promptVersion: PROMPT_VERSION,
+      callType: 'analysis',
+      organisationId: params.organisationId,
+      actorId: params.actorId,
+      leadId: lead.id,
     });
 
-    const rawText = response.text;
-    if (!rawText) {
-      throw new Error('Gemini returned an empty response.');
-    }
-
-    let rawJson: unknown;
-    try {
-      rawJson = JSON.parse(rawText);
-    } catch {
-      throw new Error('Gemini output was not valid JSON.');
-    }
-
-    const validated = aiAnalysisOutputSchema.safeParse(rawJson);
+    const validated = aiAnalysisOutputSchema.safeParse(result.data);
     if (!validated.success) {
       throw new Error(
         `Gemini output failed schema validation: ${validated.error.issues
@@ -209,7 +199,7 @@ ${JSON.stringify(evidencePayload, null, 2)}
       );
     }
 
-    const output = {
+    const output: AiAnalysisOutput = {
       ...validated.data,
       human_review_required: true,
     };
@@ -223,38 +213,32 @@ ${JSON.stringify(evidencePayload, null, 2)}
 
     const finalScore = transparentBreakdown.total;
     const priorityBand = getPriorityBand(finalScore);
-    const confidence =
-      audit && audit.pages_checked.some((p) => p.reachable)
-        ? 'high'
-        : lead.website_url
-        ? 'medium'
-        : 'low';
 
-    const savedAnalysis = await this.db.createDoc<AiAnalysis>(
+    const nowIso = new Date().toISOString();
+
+    const analysis = await this.db.createDoc<AiAnalysis>(
       'ai_reports',
       {
         organisation_id: params.organisationId,
         lead_id: lead.id,
-        model: GEMINI_MODEL,
+        model: result.model,
         prompt_version: PROMPT_VERSION,
         output_json: output,
         score: finalScore,
         score_breakdown: transparentBreakdown,
         priority_band: priorityBand,
-        confidence,
+        confidence: audit ? 'high' : 'medium',
         human_review_required: true,
       },
       { hasUpdatedAt: false }
     );
 
     const leadUpdate: Record<string, unknown> = {
-      last_activity_at: new Date().toISOString(),
+      last_activity_at: nowIso,
     };
     if (['New', 'Researched'].includes(lead.pipeline_stage) && finalScore >= 60) {
       leadUpdate.pipeline_stage = 'Qualified';
-    }
-    if (!lead.service_interest && output.opportunities[0]?.service) {
-      leadUpdate.service_interest = output.opportunities[0].service.slice(0, 200);
+      leadUpdate.status = 'reviewed';
     }
 
     await this.db.patchDoc('leads', lead.id, leadUpdate);
@@ -266,12 +250,12 @@ ${JSON.stringify(evidencePayload, null, 2)}
         campaign_id: lead.campaign_id,
         lead_id: lead.id,
         activity_type: 'ai_analysed',
-        description: `Completed Gemini AI research for "${lead.business_name}" (Score: ${finalScore}/100, Priority: ${priorityBand}).`,
+        description: `Generated AI analysis for "${lead.business_name}" (Priority: ${priorityBand.toUpperCase()}, Score: ${finalScore}/100).`,
         actor_id: params.actorId,
       },
       { hasUpdatedAt: false }
     );
 
-    return savedAnalysis;
+    return analysis;
   }
 }

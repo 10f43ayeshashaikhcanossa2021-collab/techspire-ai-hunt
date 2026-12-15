@@ -303,6 +303,7 @@ export class DiscoveryService {
     const job = await jobRunner.createJob({
       organisationId: params.organisationId,
       campaignId: campaign.id,
+      jobType: 'discovery',
       provider: 'overpass',
       queryParams: { location, category, keywords, maxRecords },
       createdBy: params.actorId,
@@ -382,6 +383,7 @@ export class DiscoveryService {
     const job = await jobRunner.createJob({
       organisationId: params.organisationId,
       campaignId: campaign.id,
+      jobType: 'discovery',
       provider: 'csv_import',
       queryParams: {
         totalRows: parsedCsv.totalRows,

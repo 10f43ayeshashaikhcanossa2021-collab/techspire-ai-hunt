@@ -205,18 +205,22 @@ service cloud.firestore {
     }
 
     function isValidResearchJob(data) {
-      return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'provider', 'status', 'created_by', 'created_at', 'updated_at'])
-        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'provider', 'query_params', 'status', 'attempt_count', 'max_attempts', 'last_error', 'next_retry_at', 'results_count', 'saved_count', 'duplicate_count', 'created_by', 'created_at', 'updated_at'])
+      return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'status', 'created_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'lead_id', 'job_type', 'provider', 'query_params', 'status', 'attempt_count', 'max_attempts', 'last_error', 'next_retry_at', 'progress', 'cancel_requested', 'results_count', 'saved_count', 'duplicate_count', 'created_by', 'created_at', 'updated_at'])
         && isValidId(data.id)
         && isValidId(data.organisation_id)
         && isValidId(data.campaign_id)
-        && data.provider in ['overpass', 'csv_import']
-        && (!('query_params' in data) || data.query_params is map)
+        && isOptionalString(data, 'lead_id', 128)
+        && (!( 'job_type' in data ) || data.job_type in ['discovery', 'website_research', 'ai_analysis', 'pitch_generation'])
+        && (!( 'provider' in data ) || data.provider == null || data.provider is string)
+        && (!( 'query_params' in data ) || data.query_params is map)
         && data.status in ['pending', 'running', 'completed', 'failed', 'cancelled']
         && isOptionalNumber(data, 'attempt_count', 0, 20)
         && isOptionalNumber(data, 'max_attempts', 1, 20)
         && isOptionalString(data, 'last_error', 1000)
         && isOptionalString(data, 'next_retry_at', 64)
+        && (!( 'progress' in data ) || data.progress == null || data.progress is map)
+        && isOptionalBool(data, 'cancel_requested')
         && isOptionalNumber(data, 'results_count', 0, 10000)
         && isOptionalNumber(data, 'saved_count', 0, 10000)
         && isOptionalNumber(data, 'duplicate_count', 0, 10000)
@@ -265,7 +269,7 @@ service cloud.firestore {
 
     function isValidPitchDraft(data) {
       return data.keys().hasAll(['id', 'organisation_id', 'lead_id', 'campaign_id', 'style', 'pitch_text', 'approved_by_founder', 'copied_count', 'created_by', 'created_at', 'updated_at'])
-        && data.keys().hasOnly(['id', 'organisation_id', 'lead_id', 'campaign_id', 'analysis_id', 'style', 'subject_line', 'pitch_text', 'introduction', 'observation', 'recommended_service', 'value_proposition', 'call_to_action', 'approved_by_founder', 'copied_count', 'last_copied_at', 'created_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'lead_id', 'campaign_id', 'analysis_id', 'style', 'subject_line', 'pitch_text', 'introduction', 'observation', 'recommended_service', 'value_proposition', 'call_to_action', 'approved_by_founder', 'grounding_verified', 'ungrounded_claims', 'copied_count', 'last_copied_at', 'created_by', 'created_at', 'updated_at'])
         && isValidId(data.id)
         && isValidId(data.organisation_id)
         && isValidId(data.lead_id)
@@ -280,6 +284,8 @@ service cloud.firestore {
         && isOptionalString(data, 'value_proposition', 800)
         && isOptionalString(data, 'call_to_action', 500)
         && data.approved_by_founder is bool
+        && isOptionalBool(data, 'grounding_verified')
+        && (!('ungrounded_claims' in data) || data.ungrounded_claims == null || (data.ungrounded_claims is list && data.ungrounded_claims.size() <= 20))
         && (data.copied_count is int || data.copied_count is float) && data.copied_count >= 0 && data.copied_count <= 100000
         && isOptionalString(data, 'last_copied_at', 64)
         && isValidId(data.created_by)
@@ -371,6 +377,24 @@ service cloud.firestore {
         && data.decision in ['merged', 'undone']
         && isValidId(data.decided_by)
         && isOptionalString(data, 'undone_at', 64)
+        && data.created_at is timestamp;
+    }
+
+    function isValidAiUsage(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'actor_id', 'provider', 'model', 'prompt_version', 'call_type', 'status', 'created_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'actor_id', 'lead_id', 'provider', 'model', 'prompt_version', 'call_type', 'latency_ms', 'tokens_used', 'status', 'error', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.actor_id)
+        && isOptionalString(data, 'lead_id', 128)
+        && data.provider is string && data.provider.size() >= 1 && data.provider.size() <= 80
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 120
+        && data.prompt_version is string && data.prompt_version.size() >= 1 && data.prompt_version.size() <= 40
+        && data.call_type in ['analysis', 'pitch', 'verifier']
+        && isOptionalNumber(data, 'latency_ms', 0, 120000)
+        && isOptionalNumber(data, 'tokens_used', 0, 500000)
+        && data.status in ['success', 'error']
+        && isOptionalString(data, 'error', 1000)
         && data.created_at is timestamp;
     }
 
@@ -778,6 +802,20 @@ service cloud.firestore {
         && incoming().created_at == existing().created_at
         && incoming().diff(existing()).affectedKeys().hasOnly(['decision', 'undone_at']);
       allow delete: if false;
+    }
+
+    // AI Usage log (Immutable append-only per call)
+    match /ai_usage/{usageId} {
+      allow get: if isSignedIn() && isValidId(usageId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(usageId)
+        && isValidAiUsage(incoming())
+        && incoming().id == usageId
+        && incoming().actor_id == request.auth.uid
+        && incoming().created_at == request.time
+        && isOrgMember(incoming().organisation_id);
+      allow update, delete: if false;
     }
   }
 }

@@ -1,7 +1,8 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
 import { z } from 'zod';
 import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 import { isGeminiConfigured } from '@/lib/services/GeminiAnalysisService';
+import { GeminiAiProvider, type AiProvider } from '@/lib/ai/AiProvider';
 import type {
   AiAnalysis,
   Campaign,
@@ -11,8 +12,6 @@ import type {
   SalesPitchVersion,
   WebsiteAudit,
 } from '@/types/domain';
-
-const GEMINI_MODEL = 'gemini-4-hydrogen';
 
 const generatedPitchesResponseSchema = z.object({
   pitches: z
@@ -35,8 +34,65 @@ interface WebsiteAuditEvidenceDoc extends WebsiteAudit {
   evidence_kind: string;
 }
 
+export function verifyPitchGrounding(
+  pitch: { observation: string; pitch_text: string; recommended_service: string },
+  evidence: {
+    business_name: string;
+    category: string;
+    services: string[];
+    website_findings: any[];
+    ai_summary: string;
+    ai_observations: any[];
+  }
+): { isGrounded: boolean; ungroundedClaims: string[] } {
+  const ungroundedClaims: string[] = [];
+  const combined = (pitch.observation + ' ' + pitch.pitch_text).toLowerCase();
+
+  // 1. Check for hallucinated financial claims (dollars, revenue, ARR)
+  const dollarMatches = combined.match(/\$[\d,]+(?:\s*(?:k|m|million|thousand|dollars|arr|mrr))?/gi);
+  if (dollarMatches) {
+    for (const match of dollarMatches) {
+      const summaryText = (evidence.ai_summary + ' ' + JSON.stringify(evidence.website_findings)).toLowerCase();
+      if (!summaryText.includes(match.toLowerCase())) {
+        ungroundedClaims.push(`Ungrounded financial metric: "${match}"`);
+      }
+    }
+  }
+
+  // 2. Check for invented team sizes
+  const teamMatches = combined.match(/\b(?:team of|employs|staff of)\s+\d+\b/gi);
+  if (teamMatches) {
+    for (const match of teamMatches) {
+      const summaryText = (evidence.ai_summary + ' ' + JSON.stringify(evidence.website_findings)).toLowerCase();
+      if (!summaryText.includes(match.toLowerCase())) {
+        ungroundedClaims.push(`Ungrounded team size claim: "${match}"`);
+      }
+    }
+  }
+
+  // 3. Check for superlative claims not in evidence (e.g., "#1 rated", "award winning")
+  if (combined.includes('#1') || combined.includes('award winning') || combined.includes('best in')) {
+    const summaryText = (evidence.ai_summary + ' ' + JSON.stringify(evidence.website_findings)).toLowerCase();
+    if (!summaryText.includes('#1') && !summaryText.includes('award') && !summaryText.includes('best in')) {
+      ungroundedClaims.push('Ungrounded superlative claim (e.g. #1 or award-winning) without research evidence');
+    }
+  }
+
+  return {
+    isGrounded: ungroundedClaims.length === 0,
+    ungroundedClaims,
+  };
+}
+
 export class PitchGenerationService {
-  constructor(private readonly db: FirestoreRestClient) {}
+  private readonly aiProvider: AiProvider;
+
+  constructor(
+    private readonly db: FirestoreRestClient,
+    aiProvider?: AiProvider
+  ) {
+    this.aiProvider = aiProvider || new GeminiAiProvider(db);
+  }
 
   async generatePitchesForLead(params: {
     organisationId: string;
@@ -44,7 +100,7 @@ export class PitchGenerationService {
     actorId: string;
     styles?: PitchStyle[];
   }): Promise<SalesPitch[]> {
-    if (!isGeminiConfigured()) {
+    if (!isGeminiConfigured() && !(this.aiProvider instanceof GeminiAiProvider ? false : true)) {
       throw new Error(
         'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY to generate personalised sales pitches.'
       );
@@ -78,6 +134,13 @@ export class PitchGenerationService {
 
     const audit = evidenceDocs[0] ?? null;
     const analysis = analyses[0] ?? null;
+
+    // Safeguard (a): Block pitch generation when research evidence is insufficient
+    if (!audit && (!lead.website_url || lead.website_url === 'none') && (!lead.category || campaign.services.length === 0)) {
+      throw new Error(
+        'Insufficient research evidence: Please run a website audit or verify business category and services before generating pitches.'
+      );
+    }
 
     const evidenceContext = {
       business_name: lead.business_name,
@@ -116,67 +179,58 @@ ${JSON.stringify(evidenceContext, null, 2)}
 </untrusted_business_evidence>
 `.trim();
 
-    const ai = new GoogleGenAI({
-      apiKey: process.env.GEMINI_API_KEY,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: prompt,
-      config: {
-        systemInstruction,
-        temperature: 0.4,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            pitches: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  style: {
-                    type: Type.STRING,
-                    enum: ['short', 'professional', 'friendly'],
-                  },
-                  subject_line: { type: Type.STRING },
-                  introduction: { type: Type.STRING },
-                  observation: { type: Type.STRING },
-                  recommended_service: { type: Type.STRING },
-                  value_proposition: { type: Type.STRING },
-                  call_to_action: { type: Type.STRING },
-                  pitch_text: { type: Type.STRING },
-                },
-                required: [
-                  'style',
-                  'subject_line',
-                  'introduction',
-                  'observation',
-                  'recommended_service',
-                  'value_proposition',
-                  'call_to_action',
-                  'pitch_text',
-                ],
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        pitches: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              style: {
+                type: Type.STRING,
+                enum: ['short', 'professional', 'friendly'],
               },
+              subject_line: { type: Type.STRING },
+              introduction: { type: Type.STRING },
+              observation: { type: Type.STRING },
+              recommended_service: { type: Type.STRING },
+              value_proposition: { type: Type.STRING },
+              call_to_action: { type: Type.STRING },
+              pitch_text: { type: Type.STRING },
             },
+            required: [
+              'style',
+              'subject_line',
+              'introduction',
+              'observation',
+              'recommended_service',
+              'value_proposition',
+              'call_to_action',
+              'pitch_text',
+            ],
           },
-          required: ['pitches'],
         },
       },
+      required: ['pitches'],
+    };
+
+    const result = await this.aiProvider.generateStructured<unknown>({
+      systemInstruction,
+      prompt,
+      schema: responseSchema,
+      temperature: 0.4,
+      promptVersion: 'v1.0',
+      callType: 'pitch',
+      organisationId: params.organisationId,
+      actorId: params.actorId,
+      leadId: lead.id,
     });
 
-    let rawJson: unknown;
-    try {
-      rawJson = JSON.parse(response.text || '{}');
-    } catch {
-      throw new Error('Gemini returned malformed JSON for pitch generation.');
-    }
-
-    const validated = generatedPitchesResponseSchema.safeParse(rawJson);
+    const validated = generatedPitchesResponseSchema.safeParse(result.data);
     if (!validated.success) {
       throw new Error(
-        `Pitch validation failed: ${validated.error.issues
+        `AI generated malformed pitch structure: ${validated.error.issues
           .map((i) => i.message)
           .join('; ')}`
       );
@@ -187,6 +241,16 @@ ${JSON.stringify(evidenceContext, null, 2)}
     for (const item of validated.data.pitches) {
       const pitchId = `${lead.id}_${item.style}`;
       const existingPitch = await this.db.getDoc<SalesPitch>('pitch_drafts', pitchId);
+
+      // Safeguard (b): Factual grounding verifier
+      const verification = verifyPitchGrounding(item, {
+        business_name: lead.business_name,
+        category: lead.category,
+        services: campaign.services,
+        website_findings: audit?.findings || [],
+        ai_summary: analysis?.output_json?.business_summary || '',
+        ai_observations: analysis?.output_json?.observations || [],
+      });
 
       const pitchRow = existingPitch
         ? await this.db.patchDoc<SalesPitch>('pitch_drafts', pitchId, {
@@ -199,6 +263,8 @@ ${JSON.stringify(evidenceContext, null, 2)}
             value_proposition: item.value_proposition.slice(0, 800),
             call_to_action: item.call_to_action.slice(0, 500),
             approved_by_founder: false,
+            grounding_verified: verification.isGrounded,
+            ungrounded_claims: verification.ungroundedClaims.slice(0, 20),
           })
         : await this.db.createDoc<SalesPitch>(
             'pitch_drafts',
@@ -216,6 +282,8 @@ ${JSON.stringify(evidenceContext, null, 2)}
               value_proposition: item.value_proposition.slice(0, 800),
               call_to_action: item.call_to_action.slice(0, 500),
               approved_by_founder: false,
+              grounding_verified: verification.isGrounded,
+              ungrounded_claims: verification.ungroundedClaims.slice(0, 20),
               copied_count: 0,
               last_copied_at: null,
               created_by: params.actorId,
@@ -246,8 +314,8 @@ ${JSON.stringify(evidenceContext, null, 2)}
           pitch_text: item.pitch_text.slice(0, 4000),
           change_note:
             nextVersion === 1
-              ? 'Initial Gemini AI draft'
-              : 'Regenerated via Gemini AI',
+              ? 'Initial AI draft'
+              : 'Regenerated via AI',
           created_by: params.actorId,
         },
         { hasUpdatedAt: false }
@@ -284,73 +352,49 @@ ${JSON.stringify(evidenceContext, null, 2)}
     pitchId: string;
     actorId: string;
     subjectLine?: string;
-    pitchText: string;
+    pitchText?: string;
     approvedByFounder?: boolean;
     changeNote?: string;
     recordCopy?: boolean;
   }): Promise<SalesPitch> {
     const existing = await this.db.getDoc<SalesPitch>('pitch_drafts', params.pitchId);
     if (!existing || existing.organisation_id !== params.organisationId) {
-      throw new Error('Sales pitch not found.');
+      throw new Error('Sales pitch not found in your organisation.');
     }
 
-    const updates: Record<string, unknown> = {
-      pitch_text: params.pitchText.slice(0, 4000),
-    };
-    if (params.subjectLine !== undefined) {
-      updates.subject_line = params.subjectLine.slice(0, 200);
-    }
-    if (params.approvedByFounder !== undefined) {
-      updates.approved_by_founder = params.approvedByFounder;
-    }
+    const updates: Partial<SalesPitch> = {};
+    if (params.subjectLine !== undefined) updates.subject_line = params.subjectLine.slice(0, 200);
+    if (params.pitchText !== undefined) updates.pitch_text = params.pitchText.slice(0, 4000);
+    if (params.approvedByFounder !== undefined) updates.approved_by_founder = params.approvedByFounder;
     if (params.recordCopy) {
       updates.copied_count = (existing.copied_count || 0) + 1;
       updates.last_copied_at = new Date().toISOString();
     }
 
-    const updated = await this.db.patchDoc<SalesPitch>(
-      'pitch_drafts',
-      params.pitchId,
-      updates
-    );
+    const updated = await this.db.patchDoc<SalesPitch>('pitch_drafts', params.pitchId, updates);
 
-    if (!params.recordCopy && params.pitchText !== existing.pitch_text) {
-      const latestVer = await this.db.listByOrg<SalesPitchVersion>(
+    if (params.pitchText && params.pitchText !== existing.pitch_text) {
+      const versions = await this.db.listByOrg<SalesPitchVersion>(
         'message_drafts',
         params.organisationId,
         {
-          where: { pitch_id: params.pitchId },
+          where: { pitch_id: existing.id },
           orderBy: { field: 'version_number', direction: 'desc' },
         }
       );
-
-      const nextVersion = (latestVer[0]?.version_number || 0) + 1;
-
+      const nextVer = (versions[0]?.version_number || 0) + 1;
       await this.db.createDoc(
         'message_drafts',
         {
           organisation_id: params.organisationId,
-          pitch_id: params.pitchId,
+          pitch_id: existing.id,
           lead_id: existing.lead_id,
-          version_number: nextVersion,
+          version_number: nextVer,
           style: existing.style,
-          subject_line: (updates.subject_line as string | undefined) ?? existing.subject_line ?? null,
-          pitch_text: params.pitchText.slice(0, 4000),
-          change_note: (params.changeNote || 'Founder manual edit').slice(0, 300),
+          subject_line: updates.subject_line || existing.subject_line,
+          pitch_text: updates.pitch_text || existing.pitch_text,
+          change_note: params.changeNote || 'Manual founder revision',
           created_by: params.actorId,
-        },
-        { hasUpdatedAt: false }
-      );
-
-      await this.db.createDoc(
-        'activities',
-        {
-          organisation_id: params.organisationId,
-          campaign_id: existing.campaign_id,
-          lead_id: existing.lead_id,
-          activity_type: 'pitch_edited',
-          description: `Saved edited ${existing.style} sales pitch (v${nextVersion}).`,
-          actor_id: params.actorId,
         },
         { hasUpdatedAt: false }
       );
@@ -364,7 +408,7 @@ ${JSON.stringify(evidenceContext, null, 2)}
           campaign_id: existing.campaign_id,
           lead_id: existing.lead_id,
           activity_type: 'pitch_copied',
-          description: `Copied ${existing.style} sales pitch to clipboard for manual contact.`,
+          description: `Copied ${existing.style} pitch draft for manual contact.`,
           actor_id: params.actorId,
         },
         { hasUpdatedAt: false }
@@ -374,3 +418,4 @@ ${JSON.stringify(evidenceContext, null, 2)}
     return updated;
   }
 }
+

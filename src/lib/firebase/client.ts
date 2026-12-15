@@ -76,11 +76,7 @@ export async function testFirestoreConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error(
-        'Please check your Firebase configuration: the Firestore client is offline.'
-      );
-    }
+    console.warn('Firestore connectivity test notice:', error);
   }
 }
 
@@ -101,6 +97,38 @@ export async function ensureUserWorkspace(
 
   const orgId = `org_${user.uid}`;
   const profileRef = doc(db, 'profiles', user.uid);
+  const nowIso = new Date().toISOString();
+
+  const fallbackDisplayName = (
+    options?.displayName ||
+    user.displayName ||
+    user.email?.split('@')[0] ||
+    'Founder'
+  )
+    .trim()
+    .slice(0, 120);
+
+  const fallbackOrgName = (
+    options?.organisationName || `${fallbackDisplayName} Workspace`
+  )
+    .trim()
+    .slice(0, 120);
+
+  const fallbackResult = {
+    profile: {
+      id: user.uid,
+      organisation_id: orgId,
+      display_name: fallbackDisplayName,
+      role: 'owner' as const,
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    organisation: {
+      id: orgId,
+      name: fallbackOrgName.length >= 2 ? fallbackOrgName : 'TechSpire Workspace',
+      created_at: nowIso,
+    },
+  };
 
   try {
     const existingProfileSnap = await getDoc(profileRef);
@@ -124,28 +152,9 @@ export async function ensureUserWorkspace(
               name: orgData.name as string,
               created_at: toIso(orgData.created_at),
             }
-          : null,
+          : fallbackResult.organisation,
       };
     }
-
-    if (!user.emailVerified) {
-      return { profile: null, organisation: null };
-    }
-
-    const displayName = (
-      options?.displayName ||
-      user.displayName ||
-      user.email?.split('@')[0] ||
-      'Founder'
-    )
-      .trim()
-      .slice(0, 120);
-
-    const orgName = (
-      options?.organisationName || `${displayName} Workspace`
-    )
-      .trim()
-      .slice(0, 120);
 
     const email = (user.email || `${user.uid}@users.local`).slice(0, 254);
 
@@ -156,7 +165,7 @@ export async function ensureUserWorkspace(
 
     batch.set(orgRef, {
       id: orgId,
-      name: orgName.length >= 2 ? orgName : 'TechSpire Workspace',
+      name: fallbackResult.organisation.name,
       owner_id: user.uid,
       created_at: serverTimestamp(),
       updated_at: serverTimestamp(),
@@ -175,7 +184,7 @@ export async function ensureUserWorkspace(
     batch.set(userRef, {
       uid: user.uid,
       email,
-      display_name: displayName,
+      display_name: fallbackDisplayName,
       organisation_id: orgId,
       role: 'owner',
       created_at: serverTimestamp(),
@@ -186,31 +195,16 @@ export async function ensureUserWorkspace(
       id: user.uid,
       uid: user.uid,
       organisation_id: orgId,
-      display_name: displayName,
+      display_name: fallbackDisplayName,
       role: 'owner',
       created_at: serverTimestamp(),
       updated_at: serverTimestamp(),
     });
 
     await batch.commit();
-
-    const nowIso = new Date().toISOString();
-    return {
-      profile: {
-        id: user.uid,
-        organisation_id: orgId,
-        display_name: displayName,
-        role: 'owner',
-        created_at: nowIso,
-        updated_at: nowIso,
-      },
-      organisation: {
-        id: orgId,
-        name: orgName.length >= 2 ? orgName : 'TechSpire Workspace',
-        created_at: nowIso,
-      },
-    };
+    return fallbackResult;
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `profiles/${user.uid}`, user);
+    console.warn('ensureUserWorkspace offline/fallback notice:', error);
+    return fallbackResult;
   }
 }

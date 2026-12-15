@@ -1,12 +1,14 @@
-import dns from 'node:dns/promises';
 import * as cheerio from 'cheerio';
 import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
+import { normalizeDomain, validatePublicHttpUrl } from '@/lib/utils/normalization';
 import {
-  isPrivateOrReservedIp,
-  normalizeDomain,
-  normalizePhone,
-  validatePublicHttpUrl,
-} from '@/lib/utils/normalization';
+  DEFAULT_CRAWLER_USER_AGENT,
+  RobotsParser,
+  cleanExtractedEmail,
+  cleanExtractedPhone,
+  fetchPublicPageSecure,
+  waitForDomainDelay,
+} from '@/lib/utils/crawler';
 import type {
   Lead,
   WebsiteAudit,
@@ -16,75 +18,6 @@ import type {
 } from '@/types/domain';
 
 const TARGET_INTERNAL_KEYWORDS = ['about', 'contact', 'service', 'book', 'appointment'];
-
-async function assertSafeRemoteDns(hostname: string): Promise<void> {
-  const results = await dns.lookup(hostname, { all: true });
-  if (!results || results.length === 0) {
-    throw new Error(`DNS resolution returned no records for ${hostname}.`);
-  }
-  for (const record of results) {
-    if (isPrivateOrReservedIp(record.address)) {
-      throw new Error(`Blocked private or reserved IP address (${record.address}) for ${hostname}.`);
-    }
-  }
-}
-
-async function fetchPublicPage(
-  rawUrl: string,
-  userAgent: string
-): Promise<{ status: number; html: string; finalUrl: string } | null> {
-  const check = validatePublicHttpUrl(rawUrl);
-  if (!check.valid || !check.url) {
-    throw new Error(check.reason || 'Invalid URL.');
-  }
-
-  await assertSafeRemoteDns(check.url.hostname);
-
-  const response = await fetch(check.url.toString(), {
-    method: 'GET',
-    headers: {
-      'User-Agent': userAgent,
-      Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9',
-    },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(10000),
-  });
-
-  const finalCheck = validatePublicHttpUrl(response.url || check.url.toString());
-  if (!finalCheck.valid || !finalCheck.url) {
-    throw new Error('Redirect target failed public URL validation.');
-  }
-  await assertSafeRemoteDns(finalCheck.url.hostname);
-
-  const contentType = response.headers.get('content-type') || '';
-  if (!contentType.includes('text/html') && !contentType.includes('text/plain')) {
-    return { status: response.status, html: '', finalUrl: finalCheck.url.toString() };
-  }
-
-  const text = await response.text();
-  return {
-    status: response.status,
-    html: text.slice(0, 350_000),
-    finalUrl: finalCheck.url.toString(),
-  };
-}
-
-function isRobotsAllowed(robotsTxt: string): boolean {
-  const lines = robotsTxt.split(/\r?\n/).map((l) => l.trim());
-  let appliesToAll = false;
-  for (const line of lines) {
-    if (!line || line.startsWith('#')) continue;
-    const lower = line.toLowerCase();
-    if (lower.startsWith('user-agent:')) {
-      const agent = lower.slice('user-agent:'.length).trim();
-      appliesToAll = agent === '*' || agent.includes('techspire');
-    } else if (appliesToAll && lower.startsWith('disallow:')) {
-      const path = lower.slice('disallow:'.length).trim();
-      if (path === '/') return false;
-    }
-  }
-  return true;
-}
 
 export function extractVisibleWebsiteSignals(
   html: string,
@@ -125,14 +58,16 @@ export function extractVisibleWebsiteSignals(
     if (!href) return;
 
     if (href.toLowerCase().startsWith('tel:')) {
-      const phone = href.slice(4).trim();
-      if (normalizePhone(phone)) phones.add(phone);
+      const rawPhone = href.slice(4).trim();
+      const validPhone = cleanExtractedPhone(rawPhone);
+      if (validPhone) phones.add(validPhone);
       return;
     }
 
     if (href.toLowerCase().startsWith('mailto:')) {
       const email = href.slice(7).split('?')[0].trim();
-      if (email.includes('@')) emails.add(email.toLowerCase());
+      const validEmail = cleanExtractedEmail(email);
+      if (validEmail) emails.add(validEmail);
       return;
     }
 
@@ -174,14 +109,16 @@ export function extractVisibleWebsiteSignals(
   const bodyText = $('body').text().replace(/\s+/g, ' ').trim();
 
   const emailMatches = bodyText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
-  for (const em of emailMatches.slice(0, 5)) {
-    emails.add(em.toLowerCase());
+  for (const em of emailMatches.slice(0, 10)) {
+    const validEmail = cleanExtractedEmail(em);
+    if (validEmail) emails.add(validEmail);
   }
 
   const phoneMatches =
     bodyText.match(/(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{3,4}/g) || [];
-  for (const ph of phoneMatches.slice(0, 6)) {
-    if (normalizePhone(ph)) phones.add(ph.trim());
+  for (const ph of phoneMatches.slice(0, 10)) {
+    const validPhone = cleanExtractedPhone(ph);
+    if (validPhone) phones.add(validPhone);
   }
 
   const hasContactForm =
@@ -202,8 +139,7 @@ export function extractVisibleWebsiteSignals(
 }
 
 export class WebsiteResearchService {
-  private readonly userAgent =
-    process.env.NOMINATIM_USER_AGENT || 'TechSpireAISalesHunter/1.0';
+  private readonly userAgent = DEFAULT_CRAWLER_USER_AGENT;
 
   constructor(private readonly db: FirestoreRestClient) {}
 
@@ -263,10 +199,19 @@ export class WebsiteResearchService {
 
     const origin = urlCheck.url.origin;
     let robotsAllowed = true;
+    let crawlDelayMs: number | null = null;
+
     try {
-      const robotsResp = await fetchPublicPage(`${origin}/robots.txt`, this.userAgent);
-      if (robotsResp && robotsResp.status >= 200 && robotsResp.status < 300) {
-        robotsAllowed = isRobotsAllowed(robotsResp.html);
+      const robotsResp = await fetchPublicPageSecure(`${origin}/robots.txt`, {
+        userAgent: this.userAgent,
+      });
+      if (robotsResp && robotsResp.status >= 200 && robotsResp.status < 300 && robotsResp.html) {
+        const parser = new RobotsParser(robotsResp.html);
+        robotsAllowed = parser.isAllowed(urlCheck.url.pathname, this.userAgent);
+        const delaySec = parser.getCrawlDelay(this.userAgent);
+        if (delaySec !== null) {
+          crawlDelayMs = Math.min(delaySec * 1000, 10000); // cap max wait at 10s
+        }
       }
     } catch {
       robotsAllowed = true;
@@ -306,6 +251,10 @@ export class WebsiteResearchService {
       });
     }
 
+    if (crawlDelayMs !== null) {
+      await waitForDomainDelay(urlCheck.url.hostname, crawlDelayMs);
+    }
+
     const allPhones = new Set<string>();
     const allEmails = new Set<string>();
     const allSocials = new Set<string>();
@@ -319,21 +268,23 @@ export class WebsiteResearchService {
     let candidateUrls: string[] = [urlCheck.url.toString()];
 
     try {
-      const home = await fetchPublicPage(urlCheck.url.toString(), this.userAgent);
+      const home = await fetchPublicPageSecure(urlCheck.url.toString(), {
+        userAgent: this.userAgent,
+      });
       pagesChecked.push({
-        url: home?.finalUrl || urlCheck.url.toString(),
-        status_code: home?.status ?? null,
-        reachable: Boolean(home && home.status < 400),
+        url: home.finalUrl || urlCheck.url.toString(),
+        status_code: home.status,
+        reachable: home.status < 400,
         title: '',
         checked_at: new Date().toISOString(),
       });
 
-      if (!home || home.status >= 400) {
+      if (home.status >= 400) {
         siteStatus = 'unreachable';
         findings.push({
           code: 'HOMEPAGE_ERROR',
           severity: 'warning',
-          title: `Homepage returned HTTP ${home?.status ?? 'error'}`,
+          title: `Homepage returned HTTP ${home.status}`,
           detail: 'The public website failed to load cleanly during audit.',
           evidence_url: urlCheck.url.toString(),
         });
@@ -375,8 +326,12 @@ export class WebsiteResearchService {
       for (const internalUrl of candidateUrls) {
         if (internalUrl === urlCheck.url.toString()) continue;
         try {
-          const page = await fetchPublicPage(internalUrl, this.userAgent);
-          if (!page) continue;
+          if (crawlDelayMs !== null) {
+            await waitForDomainDelay(urlCheck.url.hostname, crawlDelayMs);
+          }
+          const page = await fetchPublicPageSecure(internalUrl, {
+            userAgent: this.userAgent,
+          });
           const signals = extractVisibleWebsiteSignals(page.html, page.finalUrl);
           pagesChecked.push({
             url: page.finalUrl,
@@ -503,7 +458,7 @@ export class WebsiteResearchService {
     };
     if (!params.lead.public_phone && params.extractedContent.phones_found[0]) {
       leadUpdates.public_phone = params.extractedContent.phones_found[0].slice(0, 60);
-      leadUpdates.normalized_phone = normalizePhone(
+      leadUpdates.normalized_phone = cleanExtractedPhone(
         params.extractedContent.phones_found[0]
       );
     }

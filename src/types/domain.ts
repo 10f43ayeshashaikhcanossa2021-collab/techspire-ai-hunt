@@ -236,6 +236,8 @@ export interface SalesPitch {
   value_proposition: string;
   call_to_action: string;
   approved_by_founder: boolean;
+  grounding_verified?: boolean;
+  ungrounded_claims?: string[];
   copied_count: number;
   last_copied_at: string | null;
   created_by: string | null;
@@ -243,6 +245,22 @@ export interface SalesPitch {
   updated_at: string;
   versions?: SalesPitchVersion[];
   lead?: Pick<Lead, 'id' | 'business_name' | 'category' | 'city' | 'website_url' | 'public_phone' | 'public_email'> | null;
+}
+
+export interface AiUsage {
+  id: string;
+  organisation_id: string;
+  actor_id: string;
+  lead_id?: string | null;
+  provider: string;
+  model: string;
+  prompt_version: string;
+  call_type: 'analysis' | 'pitch' | 'verifier';
+  latency_ms: number;
+  tokens_used: number;
+  status: 'success' | 'error';
+  error?: string | null;
+  created_at: string;
 }
 
 export interface SalesPitchVersion {
@@ -309,17 +327,27 @@ export interface Proposal {
   updated_at: string;
 }
 
+export type JobType = 'discovery' | 'website_research' | 'ai_analysis' | 'pitch_generation';
+export type JobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+
 export interface DiscoveryJob {
   id: string;
   organisation_id: string;
   campaign_id: string;
-  provider: 'overpass' | 'csv_import';
+  lead_id?: string | null;
+  job_type: JobType;
+  provider?: string | null;
   query_params: Record<string, unknown>;
-  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  status: JobStatus;
   attempt_count: number;
   max_attempts: number;
   next_retry_at: string | null;
   last_error: string | null;
+  progress?: {
+    done: number;
+    total: number;
+  };
+  cancel_requested?: boolean;
   results_count: number;
   saved_count: number;
   duplicate_count: number;
