@@ -1,0 +1,145 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { Award } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
+import { Tabs } from '@/components/ui/tabs';
+import { SCORE_DISCLAIMER } from '@/lib/constants';
+import { useAuth } from '@/hooks/useAuth';
+import type { Lead } from '@/types/domain';
+
+export default function LeadScoringPage() {
+  const { supabaseConfigured, user } = useAuth();
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [band, setBand] = useState('all');
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!supabaseConfigured || !user) {
+      setLoading(false);
+      return;
+    }
+    fetch('/api/leads', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.leads) setLeads(data.leads);
+      })
+      .finally(() => setLoading(false));
+  }, [supabaseConfigured, user]);
+
+  const scoredLeads = leads
+    .filter((l) => Boolean(l.latest_analysis))
+    .filter((l) => band === 'all' || l.latest_analysis?.priority_band === band)
+    .sort((a, b) => (b.latest_analysis?.score || 0) - (a.latest_analysis?.score || 0));
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Transparent Lead Scoring"
+        description="5-factor research priority scoring (0–100) across category fit, website opportunity, TechSpire service fit, contact evidence, and info currency."
+      />
+
+      <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
+        {SCORE_DISCLAIMER}
+      </div>
+
+      <Tabs
+        value={band}
+        onChange={setBand}
+        tabs={[
+          { id: 'all', label: 'All Scored Leads' },
+          { id: 'high', label: 'High Priority (80–100)' },
+          { id: 'medium', label: 'Medium Priority (60–79)' },
+          { id: 'low', label: 'Low Priority (<60)' },
+        ]}
+      />
+
+      {loading ? (
+        <Card className="h-48 animate-pulse bg-slate-100" />
+      ) : scoredLeads.length === 0 ? (
+        <EmptyState
+          icon={Award}
+          title="No scored leads in this band"
+          description="Run Gemini AI Research on your saved leads to generate transparent 5-factor priority scores."
+          action={
+            <Link href="/ai-research">
+              <Button>Open AI Research</Button>
+            </Link>
+          }
+        />
+      ) : (
+        <div className="space-y-4">
+          {scoredLeads.map((lead) => {
+            const a = lead.latest_analysis!;
+            const b = a.score_breakdown;
+            return (
+              <Card key={lead.id}>
+                <CardContent className="p-5 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <Link
+                        href={`/leads/${lead.id}`}
+                        className="font-display text-base font-semibold text-slate-900 hover:text-indigo-600"
+                      >
+                        {lead.business_name}
+                      </Link>
+                      <p className="text-xs text-slate-500">
+                        {lead.category} &middot; {lead.city || 'No city'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge
+                        variant={
+                          a.priority_band === 'high'
+                            ? 'success'
+                            : a.priority_band === 'medium'
+                            ? 'default'
+                            : 'secondary'
+                        }
+                      >
+                        {a.score}/100 ({a.priority_band.toUpperCase()})
+                      </Badge>
+                      <Link href={`/leads/${lead.id}`}>
+                        <Button size="sm" variant="outline">
+                          Inspect Lead
+                        </Button>
+                      </Link>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
+                    {[
+                      ['Category Fit', b.category_fit],
+                      ['Website Opp.', b.website_opportunity],
+                      ['Service Opp.', b.service_opportunity],
+                      ['Contact Evidence', b.contact_evidence],
+                      ['Info Currency', b.info_currency],
+                    ].map(([label, factor]) => {
+                      const f = factor as { score: number; max: number; reason: string };
+                      return (
+                        <div key={String(label)} className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                          <div className="flex justify-between font-semibold text-slate-900">
+                            <span>{String(label)}</span>
+                            <span>
+                              {f.score}/{f.max}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-1 line-clamp-2">{f.reason}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

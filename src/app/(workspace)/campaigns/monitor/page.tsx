@@ -1,0 +1,208 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { Activity, Pause, Play, RefreshCw, XCircle } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState } from '@/components/ui/empty-state';
+import { PageHeader } from '@/components/ui/page-header';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { useAuth } from '@/hooks/useAuth';
+import { useToast } from '@/hooks/useToast';
+import type { Campaign, DiscoveryJob } from '@/types/domain';
+
+export default function CampaignMonitorPage() {
+  const { supabaseConfigured, user } = useAuth();
+  const { toast } = useToast();
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [jobs, setJobs] = useState<DiscoveryJob[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadMonitor = useCallback(async () => {
+    if (!supabaseConfigured || !user) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [cRes, jRes] = await Promise.all([
+        fetch('/api/campaigns', { cache: 'no-store' }),
+        fetch('/api/discovery/jobs', { cache: 'no-store' }),
+      ]);
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        setCampaigns(cData.campaigns || []);
+      }
+      if (jRes.ok) {
+        const jData = await jRes.json();
+        setJobs(jData.jobs || []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [supabaseConfigured, user]);
+
+  useEffect(() => {
+    loadMonitor();
+  }, [loadMonitor]);
+
+  const cancelJob = async (jobId: string) => {
+    const res = await fetch(`/api/discovery/jobs/${jobId}/cancel`, {
+      method: 'POST',
+    });
+    if (res.ok) {
+      toast({ title: 'Discovery job cancelled', variant: 'info' });
+      loadMonitor();
+    }
+  };
+
+  const toggleCampaign = async (c: Campaign) => {
+    const action = c.status === 'active' ? 'pause' : 'start';
+    const res = await fetch(`/api/campaigns/${c.id}/${action}`, { method: 'POST' });
+    if (res.ok) {
+      toast({ title: `Campaign ${action}ed`, variant: 'success' });
+      loadMonitor();
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Campaign & Job Monitor"
+        description="Inspect active campaigns, discovery job states, retries, and cancel or pause execution cleanly."
+        actions={
+          <Button variant="outline" onClick={loadMonitor} disabled={loading}>
+            <RefreshCw className="w-4 h-4" />
+            Refresh
+          </Button>
+        }
+      />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Discovery Jobs State Machine</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {jobs.length === 0 ? (
+            <div className="p-6">
+              <EmptyState
+                icon={Activity}
+                title="No discovery jobs recorded"
+                description="Run OpenStreetMap discovery or import a CSV file from Find Leads to inspect job metrics."
+                action={
+                  <Link href="/find-leads">
+                    <Button size="sm">Open Find Leads</Button>
+                  </Link>
+                }
+              />
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Provider</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Results / Saved / Dupes</TableHead>
+                  <TableHead>Attempts</TableHead>
+                  <TableHead>Created</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {jobs.map((job) => (
+                  <TableRow key={job.id}>
+                    <TableCell className="font-medium capitalize">
+                      {job.provider.replace('_', ' ')}
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
+                          job.status === 'completed'
+                            ? 'success'
+                            : job.status === 'failed'
+                            ? 'destructive'
+                            : job.status === 'cancelled'
+                            ? 'warning'
+                            : 'default'
+                        }
+                      >
+                        {job.status}
+                      </Badge>
+                      {job.last_error && (
+                        <p className="text-[11px] text-red-600 mt-1 max-w-xs truncate">
+                          {job.last_error}
+                        </p>
+                      )}
+                    </TableCell>
+                    <TableCell className="text-xs font-mono">
+                      {job.results_count} / {job.saved_count} / {job.duplicate_count}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {job.attempt_count} / {job.max_attempts}
+                    </TableCell>
+                    <TableCell className="text-xs text-slate-500">
+                      {new Date(job.created_at).toLocaleString()}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      {['pending', 'running'].includes(job.status) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => cancelJob(job.id)}
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          Cancel
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Campaign Execution Controls</CardTitle>
+        </CardHeader>
+        <CardContent className="divide-y divide-slate-100">
+          {campaigns.map((c) => (
+            <div key={c.id} className="py-3 flex items-center justify-between gap-4">
+              <div>
+                <Link
+                  href={`/campaigns/${c.id}`}
+                  className="text-sm font-semibold text-slate-900 hover:text-indigo-600"
+                >
+                  {c.name}
+                </Link>
+                <p className="text-xs text-slate-500">
+                  {c.category} &middot; {c.location}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Badge variant={c.status === 'active' ? 'success' : 'warning'}>
+                  {c.status}
+                </Badge>
+                <Button variant="outline" size="sm" onClick={() => toggleCampaign(c)}>
+                  {c.status === 'active' ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5" /> Pause
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5" /> Resume
+                    </>
+                  )}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
