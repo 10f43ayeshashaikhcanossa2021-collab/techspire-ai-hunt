@@ -108,6 +108,7 @@ export class JobRunnerService implements BackgroundJobAdapter {
   async markFailed(organisationId: string, jobId: string, errorMsg: string): Promise<void> {
     const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
     if (!current || current.organisation_id !== organisationId) return;
+    if (!['pending', 'running'].includes(current.status)) return;
 
     const attempts = current.attempt_count || 1;
     const maxAttempts = current.max_attempts || 3;

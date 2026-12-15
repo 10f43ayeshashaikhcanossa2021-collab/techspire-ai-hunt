@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { CalendarClock, CheckCircle2 } from 'lucide-react';
+import { CalendarClock, CheckCircle2, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -80,6 +80,9 @@ export default function FollowupsPage() {
       setDueAt('');
       setNotes('');
       void loadAll();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Failed to schedule follow-up', description: data.error, variant: 'error' });
     }
   };
 
@@ -92,6 +95,20 @@ export default function FollowupsPage() {
     if (res.ok) {
       toast({ title: 'Follow-up completed', variant: 'success' });
       loadAll();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Update failed', description: data.error, variant: 'error' });
+    }
+  };
+
+  const deleteFollowup = async (id: string) => {
+    const res = await apiFetch(`/api/followups/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      toast({ title: 'Follow-up deleted', variant: 'info' });
+      void loadAll();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Delete failed', description: data.error, variant: 'error' });
     }
   };
 
@@ -213,6 +230,15 @@ export default function FollowupsPage() {
                       Complete
                     </Button>
                   )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                    onClick={() => deleteFollowup(f.id)}
+                    title="Delete follow-up"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </Button>
                 </div>
               </CardContent>
             </Card>

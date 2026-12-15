@@ -5,6 +5,7 @@ import {
   cleanExtractedEmail,
   cleanExtractedPhone,
   assertSafeHostname,
+  resolveCountryCode,
 } from '../src/lib/utils/crawler';
 import { extractVisibleWebsiteSignals } from '../src/lib/services/WebsiteResearchService';
 
@@ -70,9 +71,12 @@ test('cleanExtractedEmail rejects asset-like emails and malformed emails', () =>
   assert.equal(cleanExtractedEmail('not-an-email'), null);
 });
 
-test('cleanExtractedPhone formats valid numbers and rejects garbage', () => {
+test('cleanExtractedPhone formats valid numbers, supports international regions, and rejects garbage', () => {
   assert.equal(cleanExtractedPhone('+1 512-555-0199'), '+15125550199');
   assert.equal(cleanExtractedPhone('512-555-0199', 'US'), '+15125550199');
+  assert.equal(resolveCountryCode('Sri Lanka'), 'LK');
+  assert.equal(cleanExtractedPhone('011 234 5678', 'Sri Lanka'), '+94112345678');
+  assert.equal(cleanExtractedPhone('020 7946 0958', 'United Kingdom'), '+442079460958');
   assert.equal(cleanExtractedPhone('12345'), null);
 });
 

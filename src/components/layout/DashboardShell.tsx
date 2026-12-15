@@ -59,35 +59,43 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         <TopBar onMenuOpen={() => setSidebarOpen(true)} />
         <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-7xl w-full mx-auto space-y-6">
           {!firebaseConfigured && <FirebaseNotice />}
-          {user && !user.emailVerified && (
-            <Card className="border-amber-200 bg-amber-50/70">
-              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <MailCheck className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-                  <div className="text-xs text-amber-900">
-                    <p className="font-semibold">Email verification required</p>
-                    <p className="mt-0.5 text-amber-800">
-                      Verify your email address ({user.email}) before creating campaigns or saving leads.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={sendingVerify}
-                    onClick={handleResend}
-                  >
-                    {sendingVerify ? 'Sending...' : 'Resend email'}
-                  </Button>
-                  <Button size="sm" onClick={() => void refreshProfile()}>
-                    I&apos;ve verified
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
+          {firebaseConfigured && (loading || !user) ? (
+            <div className="py-16 text-center text-sm text-slate-500">
+              Verifying workspace session...
+            </div>
+          ) : (
+            <>
+              {user && !user.emailVerified && (
+                <Card className="border-amber-200 bg-amber-50/70">
+                  <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <MailCheck className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-900">
+                        <p className="font-semibold">Email verification required</p>
+                        <p className="mt-0.5 text-amber-800">
+                          Verify your email address ({user.email}) before creating campaigns or saving leads.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={sendingVerify}
+                        onClick={handleResend}
+                      >
+                        {sendingVerify ? 'Sending...' : 'Resend email'}
+                      </Button>
+                      <Button size="sm" onClick={() => void refreshProfile()}>
+                        I&apos;ve verified
+                      </Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+              <FirebaseErrorBoundary>{children}</FirebaseErrorBoundary>
+            </>
           )}
-          <FirebaseErrorBoundary>{children}</FirebaseErrorBoundary>
         </main>
       </div>
     </div>

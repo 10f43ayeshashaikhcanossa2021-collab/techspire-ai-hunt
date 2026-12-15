@@ -85,6 +85,16 @@ export default function RegisterPage() {
         });
         router.push('/dashboard');
       } else {
+        if (typeof window !== 'undefined' && organisationName.trim()) {
+          try {
+            window.localStorage.setItem(
+              `techspire_pending_org_name:${cred.user.uid}`,
+              organisationName.trim()
+            );
+          } catch {
+            // ignore storage errors
+          }
+        }
         await sendEmailVerification(cred.user);
         setConfirmationSent(true);
       }

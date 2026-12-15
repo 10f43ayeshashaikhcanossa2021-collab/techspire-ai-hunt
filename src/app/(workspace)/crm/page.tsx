@@ -62,6 +62,9 @@ function CrmInner() {
     if (res.ok) {
       toast({ title: `Moved lead to ${nextStage}`, variant: 'success' });
       loadLeads();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Stage update failed', description: data.error, variant: 'error' });
     }
   };
 

@@ -78,7 +78,7 @@ export default function DashboardPage() {
   }, [loadMetrics]);
 
   useOrgRealtime(
-    ['campaigns', 'leads', 'activities', 'follow_ups', 'deals'],
+    ['campaigns', 'leads', 'research_evidence', 'ai_reports', 'pitch_drafts', 'activities', 'follow_ups', 'deals'],
     () => {
       void loadMetrics();
     }

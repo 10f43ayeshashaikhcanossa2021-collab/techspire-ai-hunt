@@ -599,7 +599,7 @@ service cloud.firestore {
         && incoming().created_by == existing().created_by
         && incoming().created_at == existing().created_at
         && incoming().updated_at == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempt_count', 'last_error', 'next_retry_at', 'results_count', 'saved_count', 'duplicate_count', 'updated_at']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempt_count', 'last_error', 'next_retry_at', 'progress', 'cancel_requested', 'results_count', 'saved_count', 'duplicate_count', 'updated_at']);
       allow delete: if isVerifiedUser() && isValidId(jobId) && isOrgMember(existing().organisation_id);
     }
 
@@ -660,7 +660,7 @@ service cloud.firestore {
         && incoming().updated_at == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['subject_line', 'pitch_text', 'approved_by_founder', 'copied_count', 'last_copied_at', 'updated_at'])
-          || incoming().diff(existing()).affectedKeys().hasOnly(['analysis_id', 'subject_line', 'pitch_text', 'introduction', 'observation', 'recommended_service', 'value_proposition', 'call_to_action', 'approved_by_founder', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['analysis_id', 'subject_line', 'pitch_text', 'introduction', 'observation', 'recommended_service', 'value_proposition', 'call_to_action', 'approved_by_founder', 'grounding_verified', 'ungrounded_claims', 'updated_at'])
         );
       allow delete: if isVerifiedUser() && isValidId(pitchId) && isOrgMember(existing().organisation_id);
     }

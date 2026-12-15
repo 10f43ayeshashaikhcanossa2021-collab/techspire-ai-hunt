@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { cascadeDeleteLead } from '@/lib/server/cascadeDelete';
 import { leadUpdateSchema } from '@/lib/validation/schemas';
 import type {
   Activity,
@@ -166,7 +167,7 @@ export async function DELETE(
       return apiError('Lead not found.', 404);
     }
 
-    await db.deleteDoc('leads', id);
+    await cascadeDeleteLead(db, organisationId, id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
     return apiError(err instanceof Error ? err.message : 'Failed to delete lead.', 500);

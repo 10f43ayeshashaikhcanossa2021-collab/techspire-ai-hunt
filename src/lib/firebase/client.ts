@@ -10,7 +10,6 @@ import {
 import {
   doc,
   getDoc,
-  getDocFromServer,
   getFirestore,
   initializeFirestore,
   serverTimestamp,
@@ -18,13 +17,11 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import { firebaseConfig, isFirebaseConfigured } from '@/lib/firebase/config';
-import { handleFirestoreError, OperationType } from '@/lib/firebase/errors';
 import type { Organisation, Profile } from '@/types/domain';
 
 let cachedApp: FirebaseApp | null = null;
 let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
-let connectionTested = false;
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -68,16 +65,7 @@ export function getFirebaseAuth(): Auth | null {
 }
 
 export async function testFirestoreConnection(): Promise<void> {
-  if (typeof window === 'undefined' || connectionTested) return;
-  const db = getFirebaseDb();
-  if (!db) return;
-  connectionTested = true;
-
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    console.warn('Firestore connectivity test notice:', error);
-  }
+  return;
 }
 
 function toIso(val: unknown): string {
@@ -108,8 +96,20 @@ export async function ensureUserWorkspace(
     .trim()
     .slice(0, 120);
 
+  let pendingOrgName: string | undefined;
+  if (typeof window !== 'undefined') {
+    try {
+      pendingOrgName =
+        window.localStorage.getItem(`techspire_pending_org_name:${user.uid}`) || undefined;
+    } catch {
+      pendingOrgName = undefined;
+    }
+  }
+
   const fallbackOrgName = (
-    options?.organisationName || `${fallbackDisplayName} Workspace`
+    options?.organisationName ||
+    pendingOrgName ||
+    `${fallbackDisplayName} Workspace`
   )
     .trim()
     .slice(0, 120);
@@ -202,9 +202,23 @@ export async function ensureUserWorkspace(
     });
 
     await batch.commit();
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(`techspire_pending_org_name:${user.uid}`);
+      } catch {
+        // ignore storage errors
+      }
+    }
     return fallbackResult;
   } catch (error) {
-    console.warn('ensureUserWorkspace offline/fallback notice:', error);
-    return fallbackResult;
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code: unknown }).code)
+        : '';
+    if (code === 'unavailable') {
+      console.warn('ensureUserWorkspace offline notice:', error);
+      return fallbackResult;
+    }
+    throw error;
   }
 }

@@ -357,11 +357,42 @@ export function cleanExtractedEmail(rawEmail: string): string | null {
   return trimmed;
 }
 
+const COUNTRY_NAME_TO_ISO: Record<string, string> = {
+  us: 'US', usa: 'US', 'united states': 'US', 'united states of america': 'US',
+  uk: 'GB', gb: 'GB', 'united kingdom': 'GB', england: 'GB',
+  lk: 'LK', 'sri lanka': 'LK',
+  in: 'IN', india: 'IN',
+  au: 'AU', australia: 'AU',
+  ca: 'CA', canada: 'CA',
+  ae: 'AE', uae: 'AE', 'united arab emirates': 'AE',
+  sg: 'SG', singapore: 'SG',
+  de: 'DE', germany: 'DE',
+  fr: 'FR', france: 'FR',
+  nl: 'NL', netherlands: 'NL',
+  nz: 'NZ', 'new zealand': 'NZ',
+  my: 'MY', malaysia: 'MY',
+};
+
+export function resolveCountryCode(country?: string | null): string {
+  if (!country) return 'US';
+  const norm = country.trim().toLowerCase();
+  if (COUNTRY_NAME_TO_ISO[norm]) return COUNTRY_NAME_TO_ISO[norm];
+  if (/^[a-z]{2}$/.test(norm)) return norm.toUpperCase();
+  return 'US';
+}
+
 export function cleanExtractedPhone(rawPhone: string, defaultCountry = 'US'): string | null {
+  const region = resolveCountryCode(defaultCountry);
   try {
-    const phoneNumber = parsePhoneNumberFromString(rawPhone, defaultCountry as any);
+    const phoneNumber = parsePhoneNumberFromString(rawPhone, region as any);
     if (phoneNumber && phoneNumber.isValid()) {
       return phoneNumber.format('E.164');
+    }
+    if (region !== 'US') {
+      const usFallback = parsePhoneNumberFromString(rawPhone, 'US');
+      if (usFallback && usFallback.isValid()) {
+        return usFallback.format('E.164');
+      }
     }
   } catch {
     // Fall back to basic normalization

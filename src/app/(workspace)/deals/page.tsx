@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Briefcase, FileText } from 'lucide-react';
+import { Briefcase, FileText, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -87,6 +87,9 @@ export default function DealsPage() {
     if (res.ok) {
       toast({ title: 'Deal created', variant: 'success' });
       void loadAll();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Failed to create deal', description: data.error, variant: 'error' });
     }
   };
 
@@ -99,6 +102,20 @@ export default function DealsPage() {
     if (res.ok) {
       toast({ title: `Deal stage updated to ${nextStage}`, variant: 'success' });
       void loadAll();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Stage update failed', description: data.error, variant: 'error' });
+    }
+  };
+
+  const handleDeleteDeal = async (dealId: string) => {
+    const res = await apiFetch(`/api/deals/${dealId}`, { method: 'DELETE' });
+    if (res.ok) {
+      toast({ title: 'Deal deleted', variant: 'info' });
+      void loadAll();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Delete failed', description: data.error, variant: 'error' });
     }
   };
 
@@ -120,6 +137,9 @@ export default function DealsPage() {
       setProposalTitle('');
       setProposalAmount('');
       loadAll();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Failed to log proposal', description: data.error, variant: 'error' });
     }
   };
 
@@ -257,35 +277,55 @@ export default function DealsPage() {
         <div className="space-y-3">
           {deals.map((d) => (
             <Card key={d.id}>
-              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
-                  <Link
-                    href={`/leads/${d.lead_id}`}
-                    className="font-display text-base font-semibold text-slate-900 hover:text-indigo-600"
-                  >
-                    {d.lead?.business_name || 'Business Deal'}
-                  </Link>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Value: <strong className="text-slate-900">${Number(d.value).toLocaleString()}</strong>{' '}
-                    &middot; Proposals: {d.proposals?.length || 0}
-                  </p>
+              <CardContent className="p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <Link
+                      href={`/leads/${d.lead_id}`}
+                      className="font-display text-base font-semibold text-slate-900 hover:text-indigo-600"
+                    >
+                      {d.lead?.business_name || 'Business Deal'}
+                    </Link>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Value: <strong className="text-slate-900">${Number(d.value).toLocaleString()}</strong>{' '}
+                      &middot; Proposals: {d.proposals?.length || 0}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <Badge variant={d.stage === 'Won' ? 'success' : d.stage === 'Lost' ? 'destructive' : 'default'}>
+                      {d.stage}
+                    </Badge>
+                    <Select
+                      value={d.stage}
+                      onChange={(e) => handleStageChange(d.id, e.target.value)}
+                      className="w-40"
+                    >
+                      {DEAL_STAGES.map((st) => (
+                        <option key={st} value={st}>
+                          {st}
+                        </option>
+                      ))}
+                    </Select>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                      onClick={() => handleDeleteDeal(d.id)}
+                      title="Delete deal"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-3">
-                  <Badge variant={d.stage === 'Won' ? 'success' : d.stage === 'Lost' ? 'destructive' : 'default'}>
-                    {d.stage}
-                  </Badge>
-                  <Select
-                    value={d.stage}
-                    onChange={(e) => handleStageChange(d.id, e.target.value)}
-                    className="w-40"
-                  >
-                    {DEAL_STAGES.map((st) => (
-                      <option key={st} value={st}>
-                        {st}
-                      </option>
+                {d.proposals && d.proposals.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+                    {d.proposals.map((p) => (
+                      <Badge key={p.id} variant="secondary">
+                        {p.title} (${Number(p.amount).toLocaleString()}) · {p.status}
+                      </Badge>
                     ))}
-                  </Select>
-                </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           ))}

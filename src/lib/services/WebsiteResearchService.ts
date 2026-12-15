@@ -21,7 +21,8 @@ const TARGET_INTERNAL_KEYWORDS = ['about', 'contact', 'service', 'book', 'appoin
 
 export function extractVisibleWebsiteSignals(
   html: string,
-  pageUrl: string
+  pageUrl: string,
+  defaultCountry = 'US'
 ): {
   title: string;
   metaDescription: string;
@@ -59,7 +60,7 @@ export function extractVisibleWebsiteSignals(
 
     if (href.toLowerCase().startsWith('tel:')) {
       const rawPhone = href.slice(4).trim();
-      const validPhone = cleanExtractedPhone(rawPhone);
+      const validPhone = cleanExtractedPhone(rawPhone, defaultCountry);
       if (validPhone) phones.add(validPhone);
       return;
     }
@@ -117,7 +118,7 @@ export function extractVisibleWebsiteSignals(
   const phoneMatches =
     bodyText.match(/(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{3,4}/g) || [];
   for (const ph of phoneMatches.slice(0, 10)) {
-    const validPhone = cleanExtractedPhone(ph);
+    const validPhone = cleanExtractedPhone(ph, defaultCountry);
     if (validPhone) phones.add(validPhone);
   }
 
@@ -289,7 +290,11 @@ export class WebsiteResearchService {
           evidence_url: urlCheck.url.toString(),
         });
       } else {
-        const extracted = extractVisibleWebsiteSignals(home.html, home.finalUrl);
+        const extracted = extractVisibleWebsiteSignals(
+          home.html,
+          home.finalUrl,
+          lead.country || 'US'
+        );
         pagesChecked[0].title = extracted.title;
         siteTitle = extracted.title;
         metaDescription = extracted.metaDescription;
@@ -332,7 +337,11 @@ export class WebsiteResearchService {
           const page = await fetchPublicPageSecure(internalUrl, {
             userAgent: this.userAgent,
           });
-          const signals = extractVisibleWebsiteSignals(page.html, page.finalUrl);
+          const signals = extractVisibleWebsiteSignals(
+            page.html,
+            page.finalUrl,
+            lead.country || 'US'
+          );
           pagesChecked.push({
             url: page.finalUrl,
             status_code: page.status,
@@ -459,7 +468,8 @@ export class WebsiteResearchService {
     if (!params.lead.public_phone && params.extractedContent.phones_found[0]) {
       leadUpdates.public_phone = params.extractedContent.phones_found[0].slice(0, 60);
       leadUpdates.normalized_phone = cleanExtractedPhone(
-        params.extractedContent.phones_found[0]
+        params.extractedContent.phones_found[0],
+        params.lead.country || 'US'
       );
     }
     if (!params.lead.public_email && params.extractedContent.emails_found[0]) {

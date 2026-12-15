@@ -76,6 +76,9 @@ export default function CampaignsPage() {
         variant: 'success',
       });
       void loadCampaigns();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Status update failed', description: data.error, variant: 'error' });
     }
   };
 
@@ -90,6 +93,9 @@ export default function CampaignsPage() {
         toast({ title: 'Campaign deleted', variant: 'info' });
         setDeleteTarget(null);
         void loadCampaigns();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        toast({ title: 'Delete failed', description: data.error, variant: 'error' });
       }
     } finally {
       setDeleting(false);

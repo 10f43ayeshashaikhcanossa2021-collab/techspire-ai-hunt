@@ -149,17 +149,13 @@ export async function getServerAuthContext(
       profile = await db.getDoc<Profile>('profiles', uid);
     }
   } catch (err) {
-    console.warn('getServerAuthContext workspace fallback notice:', err);
-  }
-
-  if (!profile) {
-    profile = {
-      id: uid,
-      organisation_id: orgId,
-      display_name: displayName,
-      role: 'owner',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+    const message =
+      err instanceof Error ? err.message : 'Failed to access workspace in Cloud Firestore.';
+    return {
+      ok: false,
+      status: 500,
+      code: 'FIRESTORE_ERROR',
+      message,
     };
   }
 

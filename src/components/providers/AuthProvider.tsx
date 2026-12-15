@@ -12,7 +12,6 @@ import {
   ensureUserWorkspace,
   getFirebaseAuth,
   isFirebaseClientConfigured,
-  testFirestoreConnection,
 } from '@/lib/firebase/client';
 import type { Organisation, Profile } from '@/types/domain';
 
@@ -32,6 +31,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [, setUserRevision] = useState(0);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [organisation, setOrganisation] = useState<Organisation | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -62,7 +62,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       await reload(currentUser).catch(() => undefined);
       await currentUser.getIdToken(true).catch(() => undefined);
     }
-    setUser(auth.currentUser ? ({ ...auth.currentUser } as User) : null);
+    setUser(auth.currentUser);
+    setUserRevision((v) => v + 1);
     await syncWorkspace(auth.currentUser);
   }, [syncWorkspace]);
 
@@ -102,9 +103,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (!mounted) return;
         setUser(nextUser);
         setLoading(false);
-        if (nextUser) {
-          void testFirestoreConnection();
-        }
         void syncWorkspace(nextUser);
       },
       () => {

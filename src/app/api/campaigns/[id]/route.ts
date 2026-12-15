@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { cascadeDeleteCampaign } from '@/lib/server/cascadeDelete';
 import { campaignUpdateSchema } from '@/lib/validation/schemas';
 import type { Activity, Campaign, DiscoveryJob, Lead } from '@/types/domain';
 
@@ -91,7 +92,7 @@ export async function DELETE(
       return apiError('Campaign not found.', 404);
     }
 
-    await db.deleteDoc('campaigns', id);
+    await cascadeDeleteCampaign(db, organisationId, id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
     return apiError(err instanceof Error ? err.message : 'Failed to delete campaign.', 500);

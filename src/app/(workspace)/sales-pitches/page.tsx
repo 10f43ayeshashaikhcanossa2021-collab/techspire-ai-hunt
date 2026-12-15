@@ -45,6 +45,8 @@ function SalesPitchesInner() {
   const [pitchText, setPitchText] = useState('');
   const [changeNote, setChangeNote] = useState('');
   const [approved, setApproved] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [loadedPitchKey, setLoadedPitchKey] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
@@ -97,8 +99,19 @@ function SalesPitchesInner() {
   });
 
   const currentPitch = pitches.find((p) => p.style === activeStyle) || null;
+  const currentPitchKey = currentPitch
+    ? `${currentPitch.id}:${currentPitch.updated_at}`
+    : `none:${selectedLeadId}:${activeStyle}`;
 
   useEffect(() => {
+    const contextChanged =
+      !loadedPitchKey ||
+      loadedPitchKey.split(':')[0] !== currentPitchKey.split(':')[0];
+
+    if (!contextChanged && isDirty) {
+      return;
+    }
+
     if (currentPitch) {
       setSubjectLine(currentPitch.subject_line);
       setPitchText(currentPitch.pitch_text);
@@ -109,7 +122,9 @@ function SalesPitchesInner() {
       setPitchText('');
       setApproved(false);
     }
-  }, [currentPitch]);
+    setIsDirty(false);
+    setLoadedPitchKey(currentPitchKey);
+  }, [currentPitch, currentPitchKey, loadedPitchKey, isDirty]);
 
   const handleGenerate = async (styles?: PitchStyle[]) => {
     if (!selectedLeadId) return;
@@ -133,6 +148,7 @@ function SalesPitchesInner() {
         description: 'Review, edit, approve, and copy manually.',
         variant: 'success',
       });
+      setIsDirty(false);
       await loadPitchesForLead();
     } finally {
       setGenerating(false);
@@ -154,10 +170,14 @@ function SalesPitchesInner() {
           change_note: changeNote || 'Founder edit',
         }),
       });
-      if (res.ok) {
-        toast({ title: 'Pitch version saved', variant: 'success' });
-        await loadPitchesForLead();
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast({ title: 'Failed to save pitch', description: data.error, variant: 'error' });
+        return;
       }
+      setIsDirty(false);
+      toast({ title: 'Pitch version saved', variant: 'success' });
+      await loadPitchesForLead();
     } finally {
       setSaving(false);
     }
@@ -168,20 +188,37 @@ function SalesPitchesInner() {
     const textToCopy = subjectLine
       ? `Subject: ${subjectLine}\n\n${pitchText}`
       : pitchText;
-    await navigator.clipboard.writeText(textToCopy);
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+    } catch {
+      toast({
+        title: 'Clipboard copy blocked',
+        description: 'Copy the text manually from the editor.',
+        variant: 'error',
+      });
+      return;
+    }
     setCopiedId(currentPitch.id);
     setTimeout(() => setCopiedId(null), 2500);
 
     // Record manual copy event in CRM without sending any automated message
-    await apiFetch(`/api/pitches/${currentPitch.id}`, {
+    const res = await apiFetch(`/api/pitches/${currentPitch.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        subject_line: subjectLine,
         pitch_text: pitchText,
         record_copy: true,
       }),
     });
 
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Copied locally, but failed to log copy count', description: data.error, variant: 'error' });
+      return;
+    }
+
+    setIsDirty(false);
     toast({
       title: 'Pitch copied to clipboard',
       description: 'Copied locally for your manual contact. No automated message was sent.',
@@ -287,13 +324,29 @@ function SalesPitchesInner() {
                     </div>
                   </CardHeader>
                   <CardContent>
+                    {currentPitch.grounding_verified === false &&
+                      (currentPitch.ungrounded_claims?.length || 0) > 0 && (
+                        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                          <p className="font-semibold">
+                            Grounding Review Needed ({currentPitch.ungrounded_claims!.length} flagged claim(s))
+                          </p>
+                          <ul className="list-disc pl-4 space-y-0.5">
+                            {currentPitch.ungrounded_claims!.map((claim, idx) => (
+                              <li key={idx}>{claim}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                     <form onSubmit={handleSaveVersion} className="space-y-4">
                       <div>
                         <Label htmlFor="subj">Subject / Opening Line</Label>
                         <Input
                           id="subj"
                           value={subjectLine}
-                          onChange={(e) => setSubjectLine(e.target.value)}
+                          onChange={(e) => {
+                            setSubjectLine(e.target.value);
+                            setIsDirty(true);
+                          }}
                         />
                       </div>
 
@@ -303,7 +356,10 @@ function SalesPitchesInner() {
                           id="body"
                           className="min-h-[220px] leading-relaxed"
                           value={pitchText}
-                          onChange={(e) => setPitchText(e.target.value)}
+                          onChange={(e) => {
+                            setPitchText(e.target.value);
+                            setIsDirty(true);
+                          }}
                           required
                         />
                       </div>
@@ -322,7 +378,10 @@ function SalesPitchesInner() {
                           <input
                             type="checkbox"
                             checked={approved}
-                            onChange={(e) => setApproved(e.target.checked)}
+                            onChange={(e) => {
+                              setApproved(e.target.checked);
+                              setIsDirty(true);
+                            }}
                             className="rounded border-slate-300 text-indigo-600"
                           />
                           <CheckCircle2 className="w-4 h-4 text-emerald-600" />

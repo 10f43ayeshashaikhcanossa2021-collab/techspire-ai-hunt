@@ -39,6 +39,9 @@ export default function ProfilePage() {
       if (res.ok) {
         await refreshProfile();
         toast({ title: 'Profile updated', variant: 'success' });
+      } else {
+        const data = await res.json().catch(() => ({}));
+        toast({ title: 'Update failed', description: data.error, variant: 'error' });
       }
     } finally {
       setSaving(false);

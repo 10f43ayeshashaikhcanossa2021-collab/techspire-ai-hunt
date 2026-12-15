@@ -13,12 +13,14 @@ import { SCORE_DISCLAIMER } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { apiFetch } from '@/lib/firebase/apiFetch';
-import type { Lead } from '@/types/domain';
+import type { Campaign, Lead } from '@/types/domain';
 
 export default function LeadScoringPage() {
   const { firebaseConfigured, user } = useAuth();
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [band, setBand] = useState('all');
+  const [meetsThresholdOnly, setMeetsThresholdOnly] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadLeads = useCallback(async () => {
@@ -27,10 +29,17 @@ export default function LeadScoringPage() {
       return;
     }
     try {
-      const res = await apiFetch('/api/leads', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
+      const [lRes, cRes] = await Promise.all([
+        apiFetch('/api/leads', { cache: 'no-store' }),
+        apiFetch('/api/campaigns', { cache: 'no-store' }),
+      ]);
+      if (lRes.ok) {
+        const data = await lRes.json();
         if (data?.leads) setLeads(data.leads);
+      }
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        if (cData?.campaigns) setCampaigns(cData.campaigns);
       }
     } finally {
       setLoading(false);
@@ -45,9 +54,22 @@ export default function LeadScoringPage() {
     void loadLeads();
   });
 
+  const campaignMinScoreMap = new Map<string, number>();
+  for (const c of campaigns) {
+    if (c.min_score_filter != null) {
+      campaignMinScoreMap.set(c.id, c.min_score_filter);
+    }
+  }
+
   const scoredLeads = leads
     .filter((l) => Boolean(l.latest_analysis))
     .filter((l) => band === 'all' || l.latest_analysis?.priority_band === band)
+    .filter((l) => {
+      if (!meetsThresholdOnly) return true;
+      const minScore = campaignMinScoreMap.get(l.campaign_id);
+      if (minScore == null) return true;
+      return (l.latest_analysis?.score || 0) >= minScore;
+    })
     .sort((a, b) => (b.latest_analysis?.score || 0) - (a.latest_analysis?.score || 0));
 
   return (
@@ -61,16 +83,28 @@ export default function LeadScoringPage() {
         {SCORE_DISCLAIMER}
       </div>
 
-      <Tabs
-        value={band}
-        onChange={setBand}
-        tabs={[
-          { id: 'all', label: 'All Scored Leads' },
-          { id: 'high', label: 'High Priority (80–100)' },
-          { id: 'medium', label: 'Medium Priority (60–79)' },
-          { id: 'low', label: 'Low Priority (<60)' },
-        ]}
-      />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs
+          value={band}
+          onChange={setBand}
+          tabs={[
+            { id: 'all', label: 'All Scored Leads' },
+            { id: 'high', label: 'High Priority (80–100)' },
+            { id: 'medium', label: 'Medium Priority (60–79)' },
+            { id: 'low', label: 'Low Priority (<60)' },
+          ]}
+        />
+        {campaignMinScoreMap.size > 0 && (
+          <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer rounded-lg border border-slate-200 bg-white px-3 py-2">
+            <input
+              type="checkbox"
+              checked={meetsThresholdOnly}
+              onChange={(e) => setMeetsThresholdOnly(e.target.checked)}
+            />
+            <span>Meets campaign min-score filter</span>
+          </label>
+        )}
+      </div>
 
       {loading ? (
         <Card className="h-48 animate-pulse bg-slate-100" />

@@ -167,6 +167,8 @@ Generate personalised TechSpire sales pitches in these exact styles: ${stylesToG
 
 Campaign Name: ${campaign.name}
 Campaign Objective: ${campaign.objective}
+Target Business Size: ${campaign.business_size || 'Any Size'}
+Ideal Customer Profile: ${campaign.ideal_customer_profile || 'Not specified'}
 TechSpire Services Offered: ${campaign.services.join(', ')}
 
 Style guidance:

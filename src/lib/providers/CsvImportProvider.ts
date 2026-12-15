@@ -152,7 +152,7 @@ export function parseAndValidateCsv(
       website_url: pick('website_url') || null,
       public_phone: pick('public_phone') || null,
       public_email: pick('public_email') || null,
-      source_identifier: pick('source_identifier') || `csv-row-${rowIdx + 1}`,
+      source_identifier: pick('source_identifier') || null,
     };
 
     const parsed = csvRowInputSchema.safeParse(candidate);
@@ -188,7 +188,7 @@ export function parseAndValidateCsv(
       public_email: v.public_email ? v.public_email.trim() : null,
       source_name: 'CSV Upload',
       source_url: null,
-      source_identifier: v.source_identifier || `csv-row-${rowIdx + 1}`,
+      source_identifier: v.source_identifier || null,
       evidence_type: 'csv_import',
     });
   }

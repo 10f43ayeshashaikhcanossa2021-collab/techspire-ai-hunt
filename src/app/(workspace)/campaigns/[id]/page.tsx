@@ -63,6 +63,10 @@ export default function CampaignDetailPage() {
   const [editBusinessSize, setEditBusinessSize] = useState('');
   const [editObjective, setEditObjective] = useState('');
   const [editIcp, setEditIcp] = useState('');
+  const [editWebsiteOnly, setEditWebsiteOnly] = useState(false);
+  const [editPhoneOnly, setEditPhoneOnly] = useState(false);
+  const [editLocalityFilter, setEditLocalityFilter] = useState('');
+  const [editMinScore, setEditMinScore] = useState('');
 
   const populateEditForm = (c: Campaign) => {
     setEditName(c.name);
@@ -76,6 +80,10 @@ export default function CampaignDetailPage() {
     setEditBusinessSize(c.business_size || BUSINESS_SIZES[0]);
     setEditObjective(c.objective || CAMPAIGN_OBJECTIVES[0]);
     setEditIcp(c.ideal_customer_profile || '');
+    setEditWebsiteOnly(Boolean(c.website_available_only));
+    setEditPhoneOnly(Boolean(c.phone_available_only));
+    setEditLocalityFilter(c.locality_filter || '');
+    setEditMinScore(c.min_score_filter != null ? String(c.min_score_filter) : '');
   };
 
   const loadData = useCallback(async () => {
@@ -170,6 +178,10 @@ export default function CampaignDetailPage() {
           business_size: editBusinessSize,
           objective: editObjective,
           ideal_customer_profile: editIcp,
+          website_available_only: editWebsiteOnly,
+          phone_available_only: editPhoneOnly,
+          locality_filter: editLocalityFilter,
+          min_score_filter: editMinScore ? Number(editMinScore) : null,
         }),
       });
       const data = await res.json();
@@ -200,6 +212,20 @@ export default function CampaignDetailPage() {
           description: data.error || 'Failed to complete pipeline.',
           variant: 'error',
         });
+      } else if (data.cancelled) {
+        toast({
+          title: 'Pipeline Cancelled',
+          description: `Processed ${data.processed_count} lead(s) before cancellation.`,
+          variant: 'info',
+        });
+        void loadData();
+      } else if (data.remaining_count > 0) {
+        toast({
+          title: 'Batch Completed (More Queued)',
+          description: `Processed ${data.processed_count} lead(s). ${data.remaining_count} remaining lead(s) queued in Campaign Monitor.`,
+          variant: 'info',
+        });
+        void loadData();
       } else {
         toast({
           title: 'Pipeline Completed',
@@ -447,6 +473,47 @@ export default function CampaignDetailPage() {
                   value={editIcp}
                   onChange={(e) => setEditIcp(e.target.value)}
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editWebsiteOnly}
+                    onChange={(e) => setEditWebsiteOnly(e.target.checked)}
+                  />
+                  <span>Website available only</span>
+                </label>
+                <label className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editPhoneOnly}
+                    onChange={(e) => setEditPhoneOnly(e.target.checked)}
+                  />
+                  <span>Phone number available only</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <Label htmlFor="editLocality">Locality Filter</Label>
+                  <Input
+                    id="editLocality"
+                    value={editLocalityFilter}
+                    onChange={(e) => setEditLocalityFilter(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="editMinScore">Minimum Score Threshold (0-100)</Label>
+                  <Input
+                    id="editMinScore"
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={editMinScore}
+                    onChange={(e) => setEditMinScore(e.target.value)}
+                  />
+                </div>
               </div>
 
               <div>

@@ -17,6 +17,8 @@ test('firestore.rules enforces global default deny and zero-trust invariants', (
   assert.match(rules, /created_at == request\.time/);
   assert.match(rules, /updated_at == request\.time/);
   assert.match(rules, /existing\(\)\.status in \['pending', 'running'\]/);
+  assert.match(rules, /'progress', 'cancel_requested'/);
+  assert.match(rules, /'grounding_verified', 'ungrounded_claims'/);
   assert.match(rules, /existing\(\)\.decision == 'merged'/);
   assert.match(rules, /match \/users\/\{userId\}[\s\S]*allow list: if false;/);
 });

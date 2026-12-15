@@ -21,6 +21,7 @@ export default function CampaignMonitorPage() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [jobs, setJobs] = useState<DiscoveryJob[]>([]);
   const [loading, setLoading] = useState(true);
+  const [processingQueue, setProcessingQueue] = useState(false);
 
   const loadMonitor = useCallback(async () => {
     if (!firebaseConfigured || !user || !user.emailVerified) {
@@ -70,8 +71,33 @@ export default function CampaignMonitorPage() {
     if (res.ok) {
       toast({ title: `Campaign ${action}ed`, variant: 'success' });
       void loadMonitor();
+    } else {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Campaign action failed', description: data.error, variant: 'error' });
     }
   };
+
+  const processPendingJobs = async () => {
+    setProcessingQueue(true);
+    try {
+      const res = await apiFetch('/api/jobs/tick', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast({ title: 'Queue processing failed', description: data.error, variant: 'error' });
+        return;
+      }
+      toast({
+        title: 'Job queue processed',
+        description: `Executed ${data.processed_count || 0} pending job(s).`,
+        variant: 'success',
+      });
+      void loadMonitor();
+    } finally {
+      setProcessingQueue(false);
+    }
+  };
+
+  const pendingCount = jobs.filter((j) => j.status === 'pending').length;
 
   return (
     <div className="space-y-6">
@@ -79,10 +105,18 @@ export default function CampaignMonitorPage() {
         title="Campaign & Job Monitor"
         description="Inspect active campaigns, discovery job states, retries, and cancel or pause execution cleanly."
         actions={
-          <Button variant="outline" onClick={loadMonitor} disabled={loading}>
-            <RefreshCw className="w-4 h-4" />
-            Refresh
-          </Button>
+          <div className="flex items-center gap-2">
+            {pendingCount > 0 && (
+              <Button onClick={processPendingJobs} disabled={processingQueue}>
+                <Play className="w-4 h-4" />
+                {processingQueue ? 'Processing Queue...' : `Process Pending (${pendingCount})`}
+              </Button>
+            )}
+            <Button variant="outline" onClick={loadMonitor} disabled={loading}>
+              <RefreshCw className="w-4 h-4" />
+              Refresh
+            </Button>
+          </div>
         }
       />
 
@@ -139,6 +173,16 @@ export default function CampaignMonitorPage() {
                       {job.last_error && (
                         <p className="text-[11px] text-red-600 mt-1 max-w-xs truncate">
                           {job.last_error}
+                        </p>
+                      )}
+                      {job.status === 'pending' && job.next_retry_at && (
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Retry after {new Date(job.next_retry_at).toLocaleTimeString()}
+                        </p>
+                      )}
+                      {job.progress && job.progress.total > 1 && (
+                        <p className="text-[11px] text-slate-500 mt-1">
+                          Progress: {job.progress.done}/{job.progress.total}
                         </p>
                       )}
                     </TableCell>

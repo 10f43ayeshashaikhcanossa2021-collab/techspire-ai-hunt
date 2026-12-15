@@ -121,10 +121,13 @@ export class DiscoveryService {
     let savedCount = 0;
     let duplicateCount = 0;
     let phoneNoticeCount = 0;
+    let failedCount = 0;
+    let lastSaveError: Error | null = null;
     const savedLeadIds: string[] = [];
 
     for (const candidate of records) {
       if (await jobs.isJobCancelledOrCampaignPaused(organisationId, jobId, campaign.id)) {
+        await jobs.cancelJob(organisationId, jobId);
         throw new Error('Discovery cancelled because job was cancelled or campaign was paused.');
       }
 
@@ -252,9 +255,25 @@ export class DiscoveryService {
           },
           { hasUpdatedAt: false }
         );
-      } catch {
+      } catch (err) {
+        const errorObj = err instanceof Error ? err : new Error('Failed to persist lead record.');
+        const status = (err as { status?: number })?.status;
+        if (
+          status === 401 ||
+          status === 403 ||
+          (typeof status === 'number' && status >= 500) ||
+          errorObj.message.includes('Firestore REST error')
+        ) {
+          throw errorObj;
+        }
+        failedCount++;
+        lastSaveError = errorObj;
         continue;
       }
+    }
+
+    if (records.length > 0 && savedCount === 0 && duplicateCount === 0 && failedCount > 0 && lastSaveError) {
+      throw lastSaveError;
     }
 
     if (savedCount > 0) {
@@ -283,6 +302,7 @@ export class DiscoveryService {
     categoryOverride?: string;
     keywordsOverride?: string;
     maxRecordsOverride?: number;
+    existingJobId?: string;
   }): Promise<DiscoveryRunSummary> {
     const campaign = await this.getCampaign(params.organisationId, params.campaignId);
     if (campaign.status === 'paused' || campaign.status === 'archived') {
@@ -300,17 +320,29 @@ export class DiscoveryService {
     );
 
     const jobRunner = new JobRunnerService(this.db);
-    const job = await jobRunner.createJob({
-      organisationId: params.organisationId,
-      campaignId: campaign.id,
-      jobType: 'discovery',
-      provider: 'overpass',
-      queryParams: { location, category, keywords, maxRecords },
-      createdBy: params.actorId,
-    });
+    const job = params.existingJobId
+      ? (await this.db.getDoc<DiscoveryJob>('research_jobs', params.existingJobId)) ||
+        (await jobRunner.createJob({
+          organisationId: params.organisationId,
+          campaignId: campaign.id,
+          jobType: 'discovery',
+          provider: 'overpass',
+          queryParams: { location, category, keywords, maxRecords },
+          createdBy: params.actorId,
+        }))
+      : await jobRunner.createJob({
+          organisationId: params.organisationId,
+          campaignId: campaign.id,
+          jobType: 'discovery',
+          provider: 'overpass',
+          queryParams: { location, category, keywords, maxRecords },
+          createdBy: params.actorId,
+        });
 
     try {
-      await jobRunner.markRunning(params.organisationId, job.id);
+      if (!params.existingJobId) {
+        await jobRunner.markRunning(params.organisationId, job.id);
+      }
 
       const result = await this.overpassProvider.discover({
         location,
@@ -354,7 +386,9 @@ export class DiscoveryService {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Discovery run failed.';
-      await jobRunner.markFailed(params.organisationId, job.id, msg);
+      if (!params.existingJobId && !msg.includes('cancelled')) {
+        await jobRunner.markFailed(params.organisationId, job.id, msg);
+      }
       throw err;
     }
   }
@@ -430,7 +464,9 @@ export class DiscoveryService {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'CSV import failed.';
-      await jobRunner.markFailed(params.organisationId, job.id, msg);
+      if (!msg.includes('cancelled')) {
+        await jobRunner.markFailed(params.organisationId, job.id, msg);
+      }
       throw err;
     }
   }

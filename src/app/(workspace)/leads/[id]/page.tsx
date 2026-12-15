@@ -170,10 +170,13 @@ export default function LeadDetailsPage() {
           lost_reason: lostReason,
         }),
       });
-      if (res.ok) {
-        toast({ title: 'CRM details updated', variant: 'success' });
-        loadLead();
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast({ title: 'CRM update failed', description: data.error, variant: 'error' });
+        return;
       }
+      toast({ title: 'CRM details updated', variant: 'success' });
+      loadLead();
     } finally {
       setSavingCrm(false);
     }
@@ -219,12 +222,15 @@ export default function LeadDetailsPage() {
         notes: followupNotes,
       }),
     });
-    if (res.ok) {
-      toast({ title: 'Follow-up scheduled', variant: 'success' });
-      setFollowupDue('');
-      setFollowupNotes('');
-      loadLead();
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      toast({ title: 'Failed to schedule follow-up', description: data.error, variant: 'error' });
+      return;
     }
+    toast({ title: 'Follow-up scheduled', variant: 'success' });
+    setFollowupDue('');
+    setFollowupNotes('');
+    loadLead();
   };
 
   if (loading) return <Card className="h-64 animate-pulse bg-slate-100" />;
@@ -508,6 +514,9 @@ export default function LeadDetailsPage() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold uppercase text-slate-900">{p.style}</span>
                       <div className="flex items-center gap-1.5">
+                        {p.grounding_verified === false && (
+                          <Badge variant="warning">Review Grounding</Badge>
+                        )}
                         {p.approved_by_founder && <Badge variant="success">Approved</Badge>}
                         <Badge variant="secondary">Copied {p.copied_count}x</Badge>
                       </div>

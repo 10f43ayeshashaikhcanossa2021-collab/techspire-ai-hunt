@@ -96,6 +96,8 @@ export class GeminiAnalysisService {
     const userPrompt = `
 Campaign Objective: ${campaign.objective}
 Campaign Target Category: ${campaign.category}
+Target Business Size: ${campaign.business_size || 'Any Size'}
+Ideal Customer Profile: ${campaign.ideal_customer_profile || 'Not specified'}
 TechSpire Services Offered: ${campaign.services.join(', ')}
 
 Score weights (sum max 100):

@@ -19,12 +19,13 @@ function isValidDatabaseId(dbId?: string | null): boolean {
   return trimmed.length > 0;
 }
 
-const resolvedDatabaseId =
-  isValidDatabaseId(firebaseAppletConfig.firestoreDatabaseId)
-    ? firebaseAppletConfig.firestoreDatabaseId
-    : isValidDatabaseId(process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID)
-    ? (process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID as string)
-    : 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d';
+const resolvedDatabaseId = isValidDatabaseId(
+  process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID
+)
+  ? (process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID as string)
+  : isValidDatabaseId(firebaseAppletConfig.firestoreDatabaseId)
+  ? firebaseAppletConfig.firestoreDatabaseId
+  : 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d';
 
 export const firebaseConfig: FirebaseAppConfig = {
   projectId:

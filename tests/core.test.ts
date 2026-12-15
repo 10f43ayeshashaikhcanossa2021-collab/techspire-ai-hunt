@@ -54,6 +54,24 @@ test('CSV parser validates rows strictly and isolates malformed rows', () => {
   assert.equal(result.invalidRows.length, 1);
   assert.equal(result.invalidRows[0].rowNumber, 3);
   assert.equal(result.validRecords[1].website_url, 'https://oakwood.example.org/');
+  assert.equal(result.validRecords[0].source_identifier, null);
+});
+
+test('CSV parser applies fallbackCategory when category column is omitted', () => {
+  const csv = [
+    'business_name,city,website_url',
+    '"Colombo Smiles",Colombo,https://colombosmiles.example.lk',
+  ].join('\n');
+
+  const result = parseAndValidateCsv(csv, {
+    fallbackCategory: 'Dental Clinic',
+    fallbackCountry: 'Sri Lanka',
+  });
+  assert.equal(result.validRecords.length, 1);
+  assert.equal(result.invalidRows.length, 0);
+  assert.equal(result.validRecords[0].category, 'Dental Clinic');
+  assert.equal(result.validRecords[0].country, 'Sri Lanka');
+  assert.equal(result.validRecords[0].source_identifier, null);
 });
 
 test('Deduplication merges on domain/source/name+address but NEVER auto-merges on phone alone', () => {
@@ -328,8 +346,15 @@ test('Firestore REST field encoding and decoding round-trips nested payloads and
   };
 
   const encoded = encodeFirestoreFields(sample);
+  assert.deepEqual(encoded.score, { integerValue: '88' });
+  assert.deepEqual(encoded.rating, { doubleValue: 4.5 });
   const decoded = decodeFirestoreFields(encoded);
   assert.deepEqual(decoded, sample);
+
+  const decodedWithTimestamp = decodeFirestoreFields({
+    created_at: { timestampValue: '2026-12-15T10:00:00.000Z' },
+  });
+  assert.equal(decodedWithTimestamp.created_at, '2026-12-15T10:00:00.000Z');
 
   const firebaseUid = 'Kx9mPq2RsT4uVwXyZ1234567890a';
   assert.equal(

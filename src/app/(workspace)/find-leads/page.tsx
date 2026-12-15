@@ -482,6 +482,18 @@ function FindLeadsInner() {
                     </p>
                   </div>
                 </div>
+                {summary.invalidCsvRows && summary.invalidCsvRows.length > 0 && (
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 space-y-1">
+                    <p className="font-semibold">
+                      Rejected CSV Rows ({summary.invalidCsvRows.length}) — not imported:
+                    </p>
+                    {summary.invalidCsvRows.slice(0, 25).map((row) => (
+                      <p key={row.rowNumber}>
+                        Row {row.rowNumber}: {row.errors.join(', ')}
+                      </p>
+                    ))}
+                  </div>
+                )}
                 <div className="flex gap-2 pt-1">
                   <Link href="/leads">
                     <Button size="sm">Review Saved Leads</Button>
