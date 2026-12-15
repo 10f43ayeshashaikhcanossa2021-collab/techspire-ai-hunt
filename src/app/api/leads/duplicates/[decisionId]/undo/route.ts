@@ -3,16 +3,16 @@ import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { DeduplicationService } from '@/lib/services/DeduplicationService';
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ decisionId: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { decisionId } = await context.params;
   try {
     const result = await DeduplicationService.undoDecision(
-      authRes.auth.supabase,
+      authRes.auth.db,
       authRes.auth.organisationId,
       decisionId,
       authRes.auth.user.id

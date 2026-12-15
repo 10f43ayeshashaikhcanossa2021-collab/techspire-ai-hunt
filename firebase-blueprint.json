@@ -1,0 +1,427 @@
+{
+  "entities": {
+    "UserRecord": {
+      "title": "UserRecord",
+      "description": "Private user account record storing PII (email) strictly isolated to the owning user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "display_name", "organisation_id", "role", "created_at", "updated_at"]
+    },
+    "Profile": {
+      "title": "Profile",
+      "description": "Workspace profile linking a user UID to an organisation and display name.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "organisation_id", "display_name", "role", "created_at", "updated_at"]
+    },
+    "Organisation": {
+      "title": "Organisation",
+      "description": "Multi-tenant agency or founder workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "owner_id", "created_at", "updated_at"]
+    },
+    "Membership": {
+      "title": "Membership",
+      "description": "Authoritative organisation membership record linking user_id and organisation_id.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "status": { "type": "string", "enum": ["active", "invited", "revoked"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "user_id", "role", "status", "created_at", "updated_at"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "B2B lead discovery and research campaign scoped to an organisation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "location": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "country": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "keywords": { "type": "string", "maxLength": 200 },
+        "services": { "type": "array", "maxLength": 15 },
+        "max_records": { "type": "number" },
+        "website_available_only": { "type": "boolean" },
+        "phone_available_only": { "type": "boolean" },
+        "locality_filter": { "type": "string", "maxLength": 120 },
+        "min_score_filter": { "type": "number" },
+        "ideal_customer_profile": { "type": "string", "maxLength": 500 },
+        "business_size": { "type": "string", "maxLength": 80 },
+        "objective": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["draft", "active", "paused", "completed", "archived"] },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "name", "location", "category", "services", "max_records", "status", "created_by", "created_at", "updated_at"]
+    },
+    "Business": {
+      "title": "Business",
+      "description": "Canonical discovered business entity record linked to discovery source.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaign_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "business_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "locality": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "state": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 100 },
+        "website_url": { "type": "string", "maxLength": 500 },
+        "normalized_domain": { "type": "string", "maxLength": 255 },
+        "public_phone": { "type": "string", "maxLength": 60 },
+        "normalized_phone": { "type": "string", "maxLength": 60 },
+        "public_email": { "type": "string", "maxLength": 160 },
+        "source_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "source_url": { "type": "string", "maxLength": 500 },
+        "source_identifier": { "type": "string", "maxLength": 200 },
+        "evidence_type": { "type": "string", "maxLength": 80 },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "campaign_id", "business_name", "category", "source_name", "evidence_type", "created_at"]
+    },
+    "Lead": {
+      "title": "Lead",
+      "description": "B2B sales prospect tracked inside a campaign and CRM pipeline.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaign_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "business_id": { "type": "string", "maxLength": 128 },
+        "business_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "locality": { "type": "string", "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "state": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 100 },
+        "website_url": { "type": "string", "maxLength": 500 },
+        "normalized_domain": { "type": "string", "maxLength": 255 },
+        "public_phone": { "type": "string", "maxLength": 60 },
+        "normalized_phone": { "type": "string", "maxLength": 60 },
+        "public_email": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["new", "reviewed", "skipped"] },
+        "pipeline_stage": {
+          "type": "string",
+          "enum": ["New", "Researched", "Qualified", "Pitch Ready", "Contacted Manually", "Responded", "Interested", "Not Interested", "Meeting Scheduled", "Proposal Shared", "Won", "Lost"]
+        },
+        "notes": { "type": "string", "maxLength": 5000 },
+        "owner_id": { "type": "string", "maxLength": 128 },
+        "service_interest": { "type": "string", "maxLength": 200 },
+        "deal_value": { "type": "number" },
+        "lost_reason": { "type": "string", "maxLength": 500 },
+        "last_activity_at": { "type": "string" },
+        "next_followup_at": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "campaign_id", "business_name", "category", "status", "pipeline_stage", "created_at", "updated_at"]
+    },
+    "ResearchJob": {
+      "title": "ResearchJob",
+      "description": "Discovery job run state machine record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaign_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "provider": { "type": "string", "enum": ["overpass", "csv_import"] },
+        "query_params": { "type": "object" },
+        "status": { "type": "string", "enum": ["pending", "running", "completed", "failed", "cancelled"] },
+        "attempt_count": { "type": "number" },
+        "max_attempts": { "type": "number" },
+        "last_error": { "type": "string", "maxLength": 1000 },
+        "next_retry_at": { "type": "string" },
+        "results_count": { "type": "number" },
+        "saved_count": { "type": "number" },
+        "duplicate_count": { "type": "number" },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "campaign_id", "provider", "status", "created_by", "created_at", "updated_at"]
+    },
+    "ResearchEvidence": {
+      "title": "ResearchEvidence",
+      "description": "Verified source attribution and website audit evidence attached to a lead.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lead_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "business_id": { "type": "string", "maxLength": 128 },
+        "evidence_kind": { "type": "string", "enum": ["source", "website_audit"] },
+        "source_name": { "type": "string", "maxLength": 120 },
+        "source_url": { "type": "string", "maxLength": 500 },
+        "source_identifier": { "type": "string", "maxLength": 200 },
+        "evidence_type": { "type": "string", "maxLength": 80 },
+        "collected_at": { "type": "string" },
+        "pages_checked": { "type": "array", "maxLength": 10 },
+        "site_status": { "type": "string", "maxLength": 40 },
+        "extracted_content": { "type": "object" },
+        "findings": { "type": "array", "maxLength": 20 },
+        "audited_at": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "lead_id", "evidence_kind", "created_at"]
+    },
+    "AiReport": {
+      "title": "AiReport",
+      "description": "Structured Gemini AI research report and 5-factor explainable lead score.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lead_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "prompt_version": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "output_json": { "type": "object" },
+        "score": { "type": "number" },
+        "score_breakdown": { "type": "object" },
+        "priority_band": { "type": "string", "enum": ["high", "medium", "low"] },
+        "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+        "human_review_required": { "type": "boolean" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "lead_id", "model", "prompt_version", "output_json", "score", "score_breakdown", "priority_band", "confidence", "human_review_required", "created_at"]
+    },
+    "PitchDraft": {
+      "title": "PitchDraft",
+      "description": "AI-generated and founder-edited sales pitch draft in short, professional, or friendly style.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lead_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaign_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "analysis_id": { "type": "string", "maxLength": 128 },
+        "style": { "type": "string", "enum": ["short", "professional", "friendly"] },
+        "subject_line": { "type": "string", "maxLength": 200 },
+        "pitch_text": { "type": "string", "minLength": 10, "maxLength": 4000 },
+        "introduction": { "type": "string", "maxLength": 600 },
+        "observation": { "type": "string", "maxLength": 800 },
+        "recommended_service": { "type": "string", "maxLength": 200 },
+        "value_proposition": { "type": "string", "maxLength": 800 },
+        "call_to_action": { "type": "string", "maxLength": 500 },
+        "approved_by_founder": { "type": "boolean" },
+        "copied_count": { "type": "number" },
+        "last_copied_at": { "type": "string" },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "lead_id", "campaign_id", "style", "pitch_text", "approved_by_founder", "copied_count", "created_by", "created_at", "updated_at"]
+    },
+    "MessageDraft": {
+      "title": "MessageDraft",
+      "description": "Immutable version snapshot of a sales pitch revision.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pitch_id": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lead_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version_number": { "type": "number" },
+        "style": { "type": "string", "enum": ["short", "professional", "friendly"] },
+        "subject_line": { "type": "string", "maxLength": 200 },
+        "pitch_text": { "type": "string", "minLength": 10, "maxLength": 4000 },
+        "change_note": { "type": "string", "maxLength": 300 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "pitch_id", "lead_id", "version_number", "style", "pitch_text", "created_by", "created_at"]
+    },
+    "Activity": {
+      "title": "Activity",
+      "description": "Audit and manual CRM interaction timeline entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaign_id": { "type": "string", "maxLength": 128 },
+        "lead_id": { "type": "string", "maxLength": 128 },
+        "activity_type": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "actor_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "activity_type", "description", "actor_id", "created_at"]
+    },
+    "FollowUp": {
+      "title": "FollowUp",
+      "description": "Scheduled founder follow-up reminder for a lead.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lead_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "due_at": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["due", "overdue", "completed"] },
+        "assigned_to": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "lead_id", "due_at", "status", "assigned_to", "created_at", "updated_at"]
+    },
+    "Deal": {
+      "title": "Deal",
+      "description": "Commercial opportunity and deal tracking record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lead_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "stage": { "type": "string", "enum": ["Qualified", "Meeting", "Proposal", "Negotiation", "Won", "Lost"] },
+        "value": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 6 },
+        "expected_close_date": { "type": "string", "maxLength": 64 },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "lead_id", "stage", "value", "currency", "owner_id", "created_at", "updated_at"]
+    },
+    "Proposal": {
+      "title": "Proposal",
+      "description": "Commercial proposal attached to a deal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deal_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "sent", "accepted", "declined"] },
+        "document_url": { "type": "string", "maxLength": 500 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "deal_id", "title", "amount", "status", "created_at", "updated_at"]
+    },
+    "DuplicateDecision": {
+      "title": "DuplicateDecision",
+      "description": "Audit log of deduplicated business payloads supporting merge undo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaign_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "primary_lead_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "duplicate_payload": { "type": "object" },
+        "match_reasons": { "type": "array", "maxLength": 10 },
+        "decision": { "type": "string", "enum": ["merged", "undone"] },
+        "decided_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "undone_at": { "type": "string" },
+        "created_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "campaign_id", "primary_lead_id", "duplicate_payload", "match_reasons", "decision", "decided_by", "created_at"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserRecord" },
+      "description": "Private PII user records isolated strictly to owning userId."
+    },
+    "/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/Profile" },
+      "description": "Workspace user profile mapping UID to active organisation_id."
+    },
+    "/organisations/{organisationId}": {
+      "schema": { "$ref": "#/entities/Organisation" },
+      "description": "Multi-tenant organisation documents."
+    },
+    "/memberships/{membershipId}": {
+      "schema": { "$ref": "#/entities/Membership" },
+      "description": "Organisation membership join documents keyed by {organisationId}_{userId}."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Discovery and research campaigns isolated by organisation_id."
+    },
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/Business" },
+      "description": "Canonical discovered business records isolated by organisation_id."
+    },
+    "/leads/{leadId}": {
+      "schema": { "$ref": "#/entities/Lead" },
+      "description": "B2B sales leads isolated by organisation_id."
+    },
+    "/research_jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/ResearchJob" },
+      "description": "Overpass and CSV discovery job logs isolated by organisation_id."
+    },
+    "/research_evidence/{evidenceId}": {
+      "schema": { "$ref": "#/entities/ResearchEvidence" },
+      "description": "Discovery sources and website audit evidence isolated by organisation_id."
+    },
+    "/ai_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/AiReport" },
+      "description": "Gemini AI analysis briefs and 5-factor scores isolated by organisation_id."
+    },
+    "/pitch_drafts/{pitchId}": {
+      "schema": { "$ref": "#/entities/PitchDraft" },
+      "description": "Multi-style AI sales pitch drafts isolated by organisation_id."
+    },
+    "/message_drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/MessageDraft" },
+      "description": "Immutable pitch version history snapshots isolated by organisation_id."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/Activity" },
+      "description": "CRM and workspace audit activities isolated by organisation_id."
+    },
+    "/follow_ups/{followupId}": {
+      "schema": { "$ref": "#/entities/FollowUp" },
+      "description": "Follow-up reminders isolated by organisation_id."
+    },
+    "/deals/{dealId}": {
+      "schema": { "$ref": "#/entities/Deal" },
+      "description": "Commercial deals isolated by organisation_id."
+    },
+    "/proposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/Proposal" },
+      "description": "Commercial proposals isolated by organisation_id."
+    },
+    "/duplicate_decisions/{decisionId}": {
+      "schema": { "$ref": "#/entities/DuplicateDecision" },
+      "description": "Deduplication audit records isolated by organisation_id."
+    }
+  }
+}

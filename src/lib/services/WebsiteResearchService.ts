@@ -1,6 +1,6 @@
 import dns from 'node:dns/promises';
 import * as cheerio from 'cheerio';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 import {
   isPrivateOrReservedIp,
   normalizeDomain,
@@ -50,7 +50,6 @@ async function fetchPublicPage(
     signal: AbortSignal.timeout(10000),
   });
 
-  // Verify final redirected URL is still public
   const finalCheck = validatePublicHttpUrl(response.url || check.url.toString());
   if (!finalCheck.valid || !finalCheck.url) {
     throw new Error('Redirect target failed public URL validation.');
@@ -174,7 +173,6 @@ export function extractVisibleWebsiteSignals(
 
   const bodyText = $('body').text().replace(/\s+/g, ' ').trim();
 
-  // Extract visible emails and phone-like patterns from body text
   const emailMatches = bodyText.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
   for (const em of emailMatches.slice(0, 5)) {
     emails.add(em.toLowerCase());
@@ -207,25 +205,18 @@ export class WebsiteResearchService {
   private readonly userAgent =
     process.env.NOMINATIM_USER_AGENT || 'TechSpireAISalesHunter/1.0';
 
-  constructor(private readonly supabase: SupabaseClient) {}
+  constructor(private readonly db: FirestoreRestClient) {}
 
   async auditLeadWebsite(params: {
     organisationId: string;
     leadId: string;
     actorId: string;
   }): Promise<WebsiteAudit> {
-    const { data: leadData, error: leadErr } = await this.supabase
-      .from('leads')
-      .select('*')
-      .eq('id', params.leadId)
-      .eq('organisation_id', params.organisationId)
-      .maybeSingle();
-
-    if (leadErr || !leadData) {
+    const lead = await this.db.getDoc<Lead>('leads', params.leadId);
+    if (!lead || lead.organisation_id !== params.organisationId) {
       throw new Error('Lead not found in your organisation.');
     }
 
-    const lead = leadData as Lead;
     const pagesChecked: WebsitePageCheck[] = [];
     const findings: WebsiteFinding[] = [];
 
@@ -380,7 +371,6 @@ export class WebsiteResearchService {
       });
     }
 
-    // Check up to 4 permitted internal pages
     if (siteStatus === 'reachable') {
       for (const internalUrl of candidateUrls) {
         if (internalUrl === urlCheck.url.toString()) continue;
@@ -491,55 +481,55 @@ export class WebsiteResearchService {
     extractedContent: WebsiteExtractedContent;
     findings: WebsiteFinding[];
   }): Promise<WebsiteAudit> {
-    const { data: audit, error } = await this.supabase
-      .from('website_audits')
-      .insert({
+    const nowIso = new Date().toISOString();
+
+    const audit = await this.db.createDoc<WebsiteAudit>(
+      'research_evidence',
+      {
         organisation_id: params.organisationId,
         lead_id: params.lead.id,
-        pages_checked: params.pagesChecked,
-        site_status: params.siteStatus,
+        evidence_kind: 'website_audit',
+        pages_checked: params.pagesChecked.slice(0, 10),
+        site_status: params.siteStatus.slice(0, 40),
         extracted_content: params.extractedContent,
-        findings: params.findings,
-      })
-      .select('*')
-      .single();
-
-    if (error || !audit) {
-      throw new Error(error?.message || 'Failed to persist website audit.');
-    }
+        findings: params.findings.slice(0, 20),
+        audited_at: nowIso,
+      },
+      { hasUpdatedAt: false }
+    );
 
     const leadUpdates: Record<string, unknown> = {
-      last_activity_at: new Date().toISOString(),
+      last_activity_at: nowIso,
     };
     if (!params.lead.public_phone && params.extractedContent.phones_found[0]) {
-      leadUpdates.public_phone = params.extractedContent.phones_found[0];
+      leadUpdates.public_phone = params.extractedContent.phones_found[0].slice(0, 60);
       leadUpdates.normalized_phone = normalizePhone(
         params.extractedContent.phones_found[0]
       );
     }
     if (!params.lead.public_email && params.extractedContent.emails_found[0]) {
-      leadUpdates.public_email = params.extractedContent.emails_found[0];
+      leadUpdates.public_email = params.extractedContent.emails_found[0].slice(0, 160);
     }
     if (params.lead.pipeline_stage === 'New') {
       leadUpdates.pipeline_stage = 'Researched';
       leadUpdates.status = 'reviewed';
     }
 
-    await this.supabase
-      .from('leads')
-      .update(leadUpdates)
-      .eq('id', params.lead.id)
-      .eq('organisation_id', params.organisationId);
+    await this.db.patchDoc('leads', params.lead.id, leadUpdates);
 
-    await this.supabase.from('activities').insert({
-      organisation_id: params.organisationId,
-      campaign_id: params.lead.campaign_id,
-      lead_id: params.lead.id,
-      activity_type: 'website_audited',
-      description: `Audited "${params.lead.business_name}" (${params.pagesChecked.length} page(s), status: ${params.siteStatus}).`,
-      actor_id: params.actorId,
-    });
+    await this.db.createDoc(
+      'activities',
+      {
+        organisation_id: params.organisationId,
+        campaign_id: params.lead.campaign_id,
+        lead_id: params.lead.id,
+        activity_type: 'website_audited',
+        description: `Audited "${params.lead.business_name}" (${params.pagesChecked.length} page(s), status: ${params.siteStatus}).`,
+        actor_id: params.actorId,
+      },
+      { hasUpdatedAt: false }
+    );
 
-    return audit as WebsiteAudit;
+    return audit;
   }
 }

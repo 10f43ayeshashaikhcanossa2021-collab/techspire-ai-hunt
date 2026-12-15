@@ -1,177 +1,174 @@
 import { NextResponse } from 'next/server';
 import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { leadUpdateSchema } from '@/lib/validation/schemas';
+import type {
+  Activity,
+  AiAnalysis,
+  Campaign,
+  Deal,
+  Followup,
+  Lead,
+  LeadSource,
+  SalesPitch,
+  WebsiteAudit,
+} from '@/types/domain';
+
+interface EvidenceUnionDoc extends Partial<LeadSource>, Partial<WebsiteAudit> {
+  id: string;
+  organisation_id: string;
+  lead_id: string;
+  evidence_kind: 'source' | 'website_audit';
+  collected_at?: string;
+  audited_at?: string;
+}
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { id } = await context.params;
-  const { supabase, organisationId } = authRes.auth;
+  const { db, organisationId } = authRes.auth;
 
-  const { data: lead, error } = await supabase
-    .from('leads')
-    .select('*')
-    .eq('id', id)
-    .eq('organisation_id', organisationId)
-    .maybeSingle();
+  try {
+    const lead = await db.getDoc<Lead>('leads', id);
+    if (!lead || lead.organisation_id !== organisationId) {
+      return apiError('Lead not found.', 404);
+    }
 
-  if (error || !lead) {
-    return apiError('Lead not found.', 404);
-  }
-
-  const [
-    { data: campaign },
-    { data: sources },
-    { data: audits },
-    { data: analyses },
-    { data: pitches },
-    { data: followups },
-    { data: deals },
-    { data: activities },
-  ] = await Promise.all([
-    supabase
-      .from('campaigns')
-      .select('*')
-      .eq('id', lead.campaign_id)
-      .eq('organisation_id', organisationId)
-      .maybeSingle(),
-    supabase
-      .from('lead_sources')
-      .select('*')
-      .eq('lead_id', id)
-      .eq('organisation_id', organisationId)
-      .order('collected_at', { ascending: false }),
-    supabase
-      .from('website_audits')
-      .select('*')
-      .eq('lead_id', id)
-      .eq('organisation_id', organisationId)
-      .order('audited_at', { ascending: false }),
-    supabase
-      .from('ai_analyses')
-      .select('*')
-      .eq('lead_id', id)
-      .eq('organisation_id', organisationId)
-      .order('created_at', { ascending: false }),
-    supabase
-      .from('sales_pitches')
-      .select('*')
-      .eq('lead_id', id)
-      .eq('organisation_id', organisationId)
-      .order('created_at', { ascending: false }),
-    supabase
-      .from('followups')
-      .select('*')
-      .eq('lead_id', id)
-      .eq('organisation_id', organisationId)
-      .order('due_at', { ascending: true }),
-    supabase
-      .from('deals')
-      .select('*')
-      .eq('lead_id', id)
-      .eq('organisation_id', organisationId)
-      .order('created_at', { ascending: false }),
-    supabase
-      .from('activities')
-      .select('*')
-      .eq('lead_id', id)
-      .eq('organisation_id', organisationId)
-      .order('created_at', { ascending: false })
-      .limit(25),
-  ]);
-
-  return NextResponse.json({
-    lead: {
-      ...lead,
+    const [
       campaign,
-      sources: sources || [],
-      latest_audit: audits?.[0] || null,
-      latest_analysis: analyses?.[0] || null,
-      pitches: pitches || [],
-    },
-    audits: audits || [],
-    analyses: analyses || [],
-    pitches: pitches || [],
-    followups: followups || [],
-    deals: deals || [],
-    activities: activities || [],
-  });
+      evidenceDocs,
+      analyses,
+      pitches,
+      followups,
+      deals,
+      activities,
+    ] = await Promise.all([
+      db.getDoc<Campaign>('campaigns', lead.campaign_id),
+      db.listByOrg<EvidenceUnionDoc>('research_evidence', organisationId, {
+        where: { lead_id: id },
+      }),
+      db.listByOrg<AiAnalysis>('ai_reports', organisationId, {
+        where: { lead_id: id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+      db.listByOrg<SalesPitch>('pitch_drafts', organisationId, {
+        where: { lead_id: id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+      db.listByOrg<Followup>('follow_ups', organisationId, {
+        where: { lead_id: id },
+        orderBy: { field: 'due_at', direction: 'asc' },
+      }),
+      db.listByOrg<Deal>('deals', organisationId, {
+        where: { lead_id: id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+      db.listByOrg<Activity>('activities', organisationId, {
+        where: { lead_id: id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+    ]);
+
+    const sources = evidenceDocs
+      .filter((e) => e.evidence_kind === 'source')
+      .sort((a, b) => (b.collected_at || '').localeCompare(a.collected_at || ''));
+
+    const audits = evidenceDocs
+      .filter((e) => e.evidence_kind === 'website_audit')
+      .sort((a, b) => (b.audited_at || '').localeCompare(a.audited_at || '')) as unknown as WebsiteAudit[];
+
+    return NextResponse.json({
+      lead: {
+        ...lead,
+        campaign: campaign && campaign.organisation_id === organisationId ? campaign : null,
+        sources,
+        latest_audit: audits[0] || null,
+        latest_analysis: analyses[0] || null,
+        pitches,
+      },
+      audits,
+      analyses,
+      pitches,
+      followups,
+      deals,
+      activities: activities.slice(0, 25),
+    });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to load lead.', 500);
+  }
 }
 
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, leadUpdateSchema);
   if (!bodyRes.ok) return bodyRes.response;
 
   const { id } = await context.params;
-  const { supabase, organisationId, user } = authRes.auth;
+  const { db, organisationId, user } = authRes.auth;
 
-  const { data: existing } = await supabase
-    .from('leads')
-    .select('id, business_name, campaign_id, pipeline_stage')
-    .eq('id', id)
-    .eq('organisation_id', organisationId)
-    .maybeSingle();
+  try {
+    const existing = await db.getDoc<Lead>('leads', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Lead not found.', 404);
+    }
 
-  if (!existing) {
-    return apiError('Lead not found.', 404);
-  }
-
-  const { data: lead, error } = await supabase
-    .from('leads')
-    .update({
-      ...bodyRes.data,
+    const lead = await db.patchDoc<Lead>('leads', id, {
+      ...(bodyRes.data as Record<string, unknown>),
       last_activity_at: new Date().toISOString(),
-    })
-    .eq('id', id)
-    .eq('organisation_id', organisationId)
-    .select('*')
-    .single();
-
-  if (error || !lead) {
-    return apiError(error?.message || 'Failed to update lead.', 500);
-  }
-
-  if (
-    bodyRes.data.pipeline_stage &&
-    bodyRes.data.pipeline_stage !== existing.pipeline_stage
-  ) {
-    await supabase.from('activities').insert({
-      organisation_id: organisationId,
-      campaign_id: existing.campaign_id,
-      lead_id: id,
-      activity_type: 'stage_changed',
-      description: `Moved "${existing.business_name}" from ${existing.pipeline_stage} to ${bodyRes.data.pipeline_stage}.`,
-      actor_id: user.id,
     });
-  }
 
-  return NextResponse.json({ lead });
+    if (
+      bodyRes.data.pipeline_stage &&
+      bodyRes.data.pipeline_stage !== existing.pipeline_stage
+    ) {
+      await db.createDoc(
+        'activities',
+        {
+          organisation_id: organisationId,
+          campaign_id: existing.campaign_id,
+          lead_id: id,
+          activity_type: 'stage_changed',
+          description: `Moved "${existing.business_name}" from ${existing.pipeline_stage} to ${bodyRes.data.pipeline_stage}.`,
+          actor_id: user.id,
+        },
+        { hasUpdatedAt: false }
+      );
+    }
+
+    return NextResponse.json({ lead });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to update lead.', 500);
+  }
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { id } = await context.params;
-  const { error } = await authRes.auth.supabase
-    .from('leads')
-    .delete()
-    .eq('id', id)
-    .eq('organisation_id', authRes.auth.organisationId);
+  const { db, organisationId } = authRes.auth;
 
-  if (error) return apiError(error.message, 500);
-  return NextResponse.json({ deleted: true });
+  try {
+    const existing = await db.getDoc<Lead>('leads', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Lead not found.', 404);
+    }
+
+    await db.deleteDoc('leads', id);
+    return NextResponse.json({ deleted: true });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to delete lead.', 500);
+  }
 }

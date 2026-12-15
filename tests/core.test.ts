@@ -5,6 +5,10 @@ import {
   PIPELINE_STAGES,
   PITCH_STYLES,
 } from '../src/lib/constants';
+import {
+  decodeFirestoreFields,
+  encodeFirestoreFields,
+} from '../src/lib/firebase/firestoreRest';
 import { parseAndValidateCsv } from '../src/lib/providers/CsvImportProvider';
 import { DeduplicationService } from '../src/lib/services/DeduplicationService';
 import { LeadScoringService } from '../src/lib/services/LeadScoringService';
@@ -16,6 +20,7 @@ import {
 } from '../src/lib/utils/normalization';
 import {
   campaignCreateSchema,
+  leadUpdateSchema,
   manualActivitySchema,
   pitchGenerateSchema,
   pitchUpdateSchema,
@@ -307,3 +312,33 @@ test('Tracker schemas and domain constants align with manual sales pitch workflo
     true
   );
 });
+
+test('Firestore REST field encoding and decoding round-trips nested payloads and supports Firebase UIDs', () => {
+  const sample = {
+    organisation_id: 'org_abc123',
+    score: 88,
+    rating: 4.5,
+    approved: true,
+    nullable_field: null,
+    services: ['Web Design & Development', 'AI Chatbot'],
+    nested: {
+      evidence_url: 'https://example.com/about',
+      pages: 3,
+    },
+  };
+
+  const encoded = encodeFirestoreFields(sample);
+  const decoded = decodeFirestoreFields(encoded);
+  assert.deepEqual(decoded, sample);
+
+  const firebaseUid = 'Kx9mPq2RsT4uVwXyZ1234567890a';
+  assert.equal(
+    leadUpdateSchema.safeParse({
+      owner_id: firebaseUid,
+      pipeline_stage: 'Interested',
+      deal_value: 2500,
+    }).success,
+    true
+  );
+});
+

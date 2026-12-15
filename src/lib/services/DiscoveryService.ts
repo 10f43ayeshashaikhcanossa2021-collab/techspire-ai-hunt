@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 import { OverpassProvider } from '@/lib/providers/OverpassProvider';
 import { parseAndValidateCsv, type CsvRowError } from '@/lib/providers/CsvImportProvider';
 import { DeduplicationService } from '@/lib/services/DeduplicationService';
@@ -27,26 +27,28 @@ export interface DiscoveryRunSummary {
   invalidCsvRows?: CsvRowError[];
 }
 
+interface SourceEvidenceDoc {
+  id: string;
+  lead_id: string;
+  evidence_kind: string;
+  source_name?: string;
+  source_identifier?: string | null;
+}
+
 export class DiscoveryService {
   private readonly overpassProvider = new OverpassProvider();
 
-  constructor(private readonly supabase: SupabaseClient) {}
+  constructor(private readonly db: FirestoreRestClient) {}
 
   private async getCampaign(
     organisationId: string,
     campaignId: string
   ): Promise<Campaign> {
-    const { data, error } = await this.supabase
-      .from('campaigns')
-      .select('*')
-      .eq('id', campaignId)
-      .eq('organisation_id', organisationId)
-      .maybeSingle();
-
-    if (error || !data) {
+    const campaign = await this.db.getDoc<Campaign>('campaigns', campaignId);
+    if (!campaign || campaign.organisation_id !== organisationId) {
       throw new Error('Target campaign was not found in your organisation.');
     }
-    return data as Campaign;
+    return campaign;
   }
 
   private filterCandidatesByCampaignRules(
@@ -93,38 +95,25 @@ export class DiscoveryService {
     savedLeadIds: string[];
   }> {
     const { organisationId, campaign, records, actorId, jobId } = params;
-    const jobs = new JobRunnerService(this.supabase);
+    const jobs = new JobRunnerService(this.db);
 
-    const [{ data: existingLeadsData }, { data: existingSourcesData }] =
-      await Promise.all([
-        this.supabase
-          .from('leads')
-          .select(
-            'id, business_name, address, city, normalized_domain, normalized_phone'
-          )
-          .eq('organisation_id', organisationId),
-        this.supabase
-          .from('lead_sources')
-          .select('lead_id, source_name, source_identifier')
-          .eq('organisation_id', organisationId)
-          .not('source_identifier', 'is', null),
-      ]);
+    const [existingLeadsData, existingEvidenceData] = await Promise.all([
+      this.db.listByOrg<Lead>('leads', organisationId),
+      this.db.listByOrg<SourceEvidenceDoc>('research_evidence', organisationId),
+    ]);
 
-    const existingLeads = (existingLeadsData || []) as Array<
-      Pick<
-        Lead,
-        | 'id'
-        | 'business_name'
-        | 'address'
-        | 'city'
-        | 'normalized_domain'
-        | 'normalized_phone'
-      >
-    >;
+    const existingLeads = existingLeadsData.map((l) => ({
+      id: l.id,
+      business_name: l.business_name,
+      address: l.address,
+      city: l.city,
+      normalized_domain: l.normalized_domain,
+      normalized_phone: l.normalized_phone,
+    }));
 
     const sourceMap = new Map<string, string>();
-    for (const src of existingSourcesData || []) {
-      if (src.source_identifier) {
+    for (const src of existingEvidenceData) {
+      if (src.evidence_kind === 'source' && src.source_name && src.source_identifier) {
         sourceMap.set(`${src.source_name}::${src.source_identifier}`, src.lead_id);
       }
     }
@@ -147,15 +136,20 @@ export class DiscoveryService {
 
       if (evalResult.action === 'merge_into_existing' && evalResult.matchedLeadId) {
         duplicateCount++;
-        await this.supabase.from('duplicate_decisions').insert({
-          organisation_id: organisationId,
-          campaign_id: campaign.id,
-          primary_lead_id: evalResult.matchedLeadId,
-          duplicate_payload: candidate as unknown as Record<string, unknown>,
-          match_reasons: evalResult.reasons,
-          decision: 'merged',
-          decided_by: actorId,
-        });
+        await this.db.createDoc(
+          'duplicate_decisions',
+          {
+            organisation_id: organisationId,
+            campaign_id: campaign.id,
+            primary_lead_id: evalResult.matchedLeadId,
+            duplicate_payload: candidate as unknown as Record<string, unknown>,
+            match_reasons: evalResult.reasons.slice(0, 10),
+            decision: 'merged',
+            decided_by: actorId,
+            undone_at: null,
+          },
+          { hasUpdatedAt: false }
+        );
         continue;
       }
 
@@ -164,67 +158,118 @@ export class DiscoveryService {
       const isPhoneNotice = evalResult.action === 'create_with_phone_notice';
       if (isPhoneNotice) phoneNoticeCount++;
 
-      const { data: insertedLead, error: leadErr } = await this.supabase
-        .from('leads')
-        .insert({
+      const nowIso = new Date().toISOString();
+
+      try {
+        const business = await this.db.createDoc(
+          'businesses',
+          {
+            organisation_id: organisationId,
+            campaign_id: campaign.id,
+            business_name: candidate.business_name.slice(0, 200),
+            category: candidate.category.slice(0, 120),
+            address: (candidate.address || '').slice(0, 300),
+            locality: (candidate.locality || '').slice(0, 120),
+            city: (candidate.city || '').slice(0, 120),
+            state: (candidate.state || '').slice(0, 120),
+            country: (candidate.country || campaign.country || '').slice(0, 100),
+            website_url: candidate.website_url ? candidate.website_url.slice(0, 500) : null,
+            normalized_domain: normalizedDomain,
+            public_phone: candidate.public_phone ? candidate.public_phone.slice(0, 60) : null,
+            normalized_phone: normalizedPhone,
+            public_email: candidate.public_email ? candidate.public_email.slice(0, 160) : null,
+            source_name: candidate.source_name.slice(0, 120),
+            source_url: candidate.source_url ? candidate.source_url.slice(0, 500) : null,
+            source_identifier: candidate.source_identifier
+              ? candidate.source_identifier.slice(0, 200)
+              : null,
+            evidence_type: candidate.evidence_type.slice(0, 80),
+          },
+          { hasUpdatedAt: false }
+        );
+
+        const insertedLead = await this.db.createDoc<Lead>('leads', {
           organisation_id: organisationId,
           campaign_id: campaign.id,
-          business_name: candidate.business_name,
-          category: candidate.category,
-          address: candidate.address,
-          locality: candidate.locality,
-          city: candidate.city,
-          state: candidate.state,
-          country: candidate.country || campaign.country,
-          website_url: candidate.website_url,
+          business_id: business.id,
+          business_name: candidate.business_name.slice(0, 200),
+          category: candidate.category.slice(0, 120),
+          address: (candidate.address || '').slice(0, 300),
+          locality: (candidate.locality || '').slice(0, 120),
+          city: (candidate.city || '').slice(0, 120),
+          state: (candidate.state || '').slice(0, 120),
+          country: (candidate.country || campaign.country || '').slice(0, 100),
+          website_url: candidate.website_url ? candidate.website_url.slice(0, 500) : null,
           normalized_domain: normalizedDomain,
-          public_phone: candidate.public_phone,
+          public_phone: candidate.public_phone ? candidate.public_phone.slice(0, 60) : null,
           normalized_phone: normalizedPhone,
-          public_email: candidate.public_email,
+          public_email: candidate.public_email ? candidate.public_email.slice(0, 160) : null,
           status: 'new',
           pipeline_stage: 'New',
           notes: isPhoneNotice
             ? 'Note: Shares a public phone number with another record; kept separate because business name/address/domain differ.'
             : '',
-          last_activity_at: new Date().toISOString(),
-        })
-        .select('id, business_name, address, city, normalized_domain, normalized_phone')
-        .single();
+          owner_id: null,
+          service_interest: '',
+          deal_value: null,
+          lost_reason: '',
+          last_activity_at: nowIso,
+          next_followup_at: null,
+        });
 
-      if (leadErr || !insertedLead) {
+        existingLeads.push({
+          id: insertedLead.id,
+          business_name: insertedLead.business_name,
+          address: insertedLead.address,
+          city: insertedLead.city,
+          normalized_domain: insertedLead.normalized_domain,
+          normalized_phone: insertedLead.normalized_phone,
+        });
+        savedLeadIds.push(insertedLead.id);
+        savedCount++;
+
+        if (candidate.source_identifier) {
+          sourceMap.set(
+            `${candidate.source_name}::${candidate.source_identifier}`,
+            insertedLead.id
+          );
+        }
+
+        await this.db.createDoc(
+          'research_evidence',
+          {
+            organisation_id: organisationId,
+            lead_id: insertedLead.id,
+            business_id: business.id,
+            evidence_kind: 'source',
+            source_name: candidate.source_name.slice(0, 120),
+            source_url: candidate.source_url ? candidate.source_url.slice(0, 500) : null,
+            source_identifier: candidate.source_identifier
+              ? candidate.source_identifier.slice(0, 200)
+              : null,
+            evidence_type: candidate.evidence_type.slice(0, 80),
+            collected_at: nowIso,
+          },
+          { hasUpdatedAt: false }
+        );
+      } catch {
         continue;
       }
-
-      existingLeads.push(insertedLead);
-      savedLeadIds.push(insertedLead.id);
-      savedCount++;
-
-      if (candidate.source_identifier) {
-        sourceMap.set(
-          `${candidate.source_name}::${candidate.source_identifier}`,
-          insertedLead.id
-        );
-      }
-
-      await this.supabase.from('lead_sources').insert({
-        organisation_id: organisationId,
-        lead_id: insertedLead.id,
-        source_name: candidate.source_name,
-        source_url: candidate.source_url,
-        source_identifier: candidate.source_identifier,
-        evidence_type: candidate.evidence_type,
-      });
     }
 
     if (savedCount > 0) {
-      await this.supabase.from('activities').insert({
-        organisation_id: organisationId,
-        campaign_id: campaign.id,
-        lead_id: null,
-        activity_type: 'discovery_completed',
-        description: `Saved ${savedCount} new lead(s) to "${campaign.name}" (${duplicateCount} duplicate(s) skipped).`,
-        actor_id: actorId,
-      });
+      await this.db.createDoc(
+        'activities',
+        {
+          organisation_id: organisationId,
+          campaign_id: campaign.id,
+          lead_id: null,
+          activity_type: 'discovery_completed',
+          description: `Saved ${savedCount} new lead(s) to "${campaign.name}" (${duplicateCount} duplicate(s) skipped).`,
+          actor_id: actorId,
+        },
+        { hasUpdatedAt: false }
+      );
     }
 
     return { savedCount, duplicateCount, phoneNoticeCount, savedLeadIds };
@@ -254,7 +299,7 @@ export class DiscoveryService {
       500
     );
 
-    const jobRunner = new JobRunnerService(this.supabase);
+    const jobRunner = new JobRunnerService(this.db);
     const job = await jobRunner.createJob({
       organisationId: params.organisationId,
       campaignId: campaign.id,
@@ -293,14 +338,10 @@ export class DiscoveryService {
         duplicateCount: persisted.duplicateCount,
       });
 
-      const { data: updatedJob } = await this.supabase
-        .from('discovery_jobs')
-        .select('*')
-        .eq('id', job.id)
-        .single();
+      const updatedJob = await this.db.getDoc<DiscoveryJob>('research_jobs', job.id);
 
       return {
-        job: (updatedJob as DiscoveryJob) || job,
+        job: updatedJob || job,
         providerName: result.providerName,
         resolvedArea: result.metadata.resolvedArea,
         discoveredCount: result.records.length,
@@ -337,7 +378,7 @@ export class DiscoveryService {
       fallbackCountry: campaign.country,
     });
 
-    const jobRunner = new JobRunnerService(this.supabase);
+    const jobRunner = new JobRunnerService(this.db);
     const job = await jobRunner.createJob({
       organisationId: params.organisationId,
       campaignId: campaign.id,
@@ -372,14 +413,10 @@ export class DiscoveryService {
         duplicateCount: persisted.duplicateCount,
       });
 
-      const { data: updatedJob } = await this.supabase
-        .from('discovery_jobs')
-        .select('*')
-        .eq('id', job.id)
-        .single();
+      const updatedJob = await this.db.getDoc<DiscoveryJob>('research_jobs', job.id);
 
       return {
-        job: (updatedJob as DiscoveryJob) || job,
+        job: updatedJob || job,
         providerName: 'CSV Upload',
         discoveredCount: parsedCsv.validRecords.length,
         filteredOutCount: filteredOut,

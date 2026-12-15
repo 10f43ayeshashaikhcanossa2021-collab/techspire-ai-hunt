@@ -5,7 +5,7 @@ import { DiscoveryService } from '@/lib/services/DiscoveryService';
 import { csvImportCommitSchema } from '@/lib/validation/schemas';
 
 export async function POST(request: Request) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, csvImportCommitSchema);
@@ -29,7 +29,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    const service = new DiscoveryService(authRes.auth.supabase);
+    const service = new DiscoveryService(authRes.auth.db);
     const summary = await service.runCsvImport({
       organisationId: authRes.auth.organisationId,
       campaignId: bodyRes.data.campaign_id,

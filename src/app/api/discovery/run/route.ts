@@ -4,14 +4,14 @@ import { DiscoveryService } from '@/lib/services/DiscoveryService';
 import { discoveryRunSchema } from '@/lib/validation/schemas';
 
 export async function POST(request: Request) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, discoveryRunSchema);
   if (!bodyRes.ok) return bodyRes.response;
 
   try {
-    const service = new DiscoveryService(authRes.auth.supabase);
+    const service = new DiscoveryService(authRes.auth.db);
     const summary = await service.runOverpassDiscovery({
       organisationId: authRes.auth.organisationId,
       campaignId: bodyRes.data.campaign_id,

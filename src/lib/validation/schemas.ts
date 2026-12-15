@@ -84,7 +84,7 @@ export const leadUpdateSchema = z.object({
   deal_value: z.union([z.coerce.number().min(0), z.null()]).optional(),
   lost_reason: z.string().max(500).optional(),
   next_followup_at: z.union([z.string().datetime(), z.null()]).optional(),
-  owner_id: z.union([z.string().uuid(), z.null()]).optional(),
+  owner_id: z.union([z.string().min(1).max(128), z.null()]).optional(),
 });
 
 export const aiAnalysisOutputSchema = z.object({

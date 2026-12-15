@@ -1,11 +1,11 @@
 import { Database, ShieldAlert } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 
-interface SupabaseNoticeProps {
+interface FirebaseNoticeProps {
   compact?: boolean;
 }
 
-export function SupabaseNotice({ compact = false }: SupabaseNoticeProps) {
+export function FirebaseNotice({ compact = false }: FirebaseNoticeProps) {
   return (
     <Card className="border-amber-200 bg-amber-50/70">
       <CardContent className={compact ? 'p-4' : 'p-6'}>
@@ -15,26 +15,22 @@ export function SupabaseNotice({ compact = false }: SupabaseNoticeProps) {
           </div>
           <div className="min-w-0 flex-1 text-sm text-amber-950">
             <p className="font-semibold">
-              Supabase Setup Required — External Configuration Needed
+              Firebase Setup Required — Configuration Needed
             </p>
             <p className="mt-1 text-xs text-amber-900/90 leading-relaxed">
-              This workspace uses Supabase Auth and PostgreSQL with Row Level Security. Configure{' '}
+              This workspace uses Firebase Authentication and Cloud Firestore with Security Rules. Ensure{' '}
               <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
-                NEXT_PUBLIC_SUPABASE_URL
-              </code>
-              ,{' '}
-              <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
-                NEXT_PUBLIC_SUPABASE_ANON_KEY
-              </code>
-              , and{' '}
-              <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
-                SUPABASE_SERVICE_ROLE_KEY
+                firebase-applet-config.json
               </code>{' '}
-              in your environment variables, then apply{' '}
+              or{' '}
               <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
-                supabase/migrations/001_initial_schema.sql
-              </code>
-              .
+                NEXT_PUBLIC_FIREBASE_*
+              </code>{' '}
+              environment variables are configured and{' '}
+              <code className="font-mono bg-amber-100 px-1 py-0.5 rounded">
+                firestore.rules
+              </code>{' '}
+              is deployed.
             </p>
           </div>
         </div>

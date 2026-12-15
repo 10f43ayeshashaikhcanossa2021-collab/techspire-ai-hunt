@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Star } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -9,21 +9,24 @@ import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Lead } from '@/types/domain';
 
 export default function InterestedLeadsPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (!supabaseConfigured || !user) {
+  const loadLeads = useCallback(async () => {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
-    fetch('/api/leads', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+    try {
+      const res = await apiFetch('/api/leads', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
         if (data?.leads) {
           setLeads(
             (data.leads as Lead[]).filter((l) =>
@@ -31,9 +34,19 @@ export default function InterestedLeadsPage() {
             )
           );
         }
-      })
-      .finally(() => setLoading(false));
-  }, [supabaseConfigured, user]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [firebaseConfigured, user]);
+
+  useEffect(() => {
+    void loadLeads();
+  }, [loadLeads]);
+
+  useOrgRealtime(['leads'], () => {
+    void loadLeads();
+  });
 
   return (
     <div className="space-y-6">

@@ -1,103 +1,99 @@
 import { NextResponse } from 'next/server';
 import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { campaignUpdateSchema } from '@/lib/validation/schemas';
+import type { Activity, Campaign, DiscoveryJob, Lead } from '@/types/domain';
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { id } = await context.params;
-  const { supabase, organisationId } = authRes.auth;
+  const { db, organisationId } = authRes.auth;
 
-  const [{ data: campaign, error }, { data: leads }, { data: jobs }, { data: activities }] =
-    await Promise.all([
-      supabase
-        .from('campaigns')
-        .select('*')
-        .eq('id', id)
-        .eq('organisation_id', organisationId)
-        .maybeSingle(),
-      supabase
-        .from('leads')
-        .select('*')
-        .eq('campaign_id', id)
-        .eq('organisation_id', organisationId)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('discovery_jobs')
-        .select('*')
-        .eq('campaign_id', id)
-        .eq('organisation_id', organisationId)
-        .order('created_at', { ascending: false })
-        .limit(10),
-      supabase
-        .from('activities')
-        .select('*')
-        .eq('campaign_id', id)
-        .eq('organisation_id', organisationId)
-        .order('created_at', { ascending: false })
-        .limit(15),
+  try {
+    const campaign = await db.getDoc<Campaign>('campaigns', id);
+    if (!campaign || campaign.organisation_id !== organisationId) {
+      return apiError('Campaign not found.', 404);
+    }
+
+    const [leads, jobs, activities] = await Promise.all([
+      db.listByOrg<Lead>('leads', organisationId, {
+        where: { campaign_id: id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+      db.listByOrg<DiscoveryJob>('research_jobs', organisationId, {
+        where: { campaign_id: id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+      db.listByOrg<Activity>('activities', organisationId, {
+        where: { campaign_id: id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
     ]);
 
-  if (error || !campaign) {
-    return apiError('Campaign not found.', 404);
+    return NextResponse.json({
+      campaign,
+      leads,
+      jobs: jobs.slice(0, 10),
+      activities: activities.slice(0, 15),
+    });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to load campaign.', 500);
   }
-
-  return NextResponse.json({
-    campaign,
-    leads: leads || [],
-    jobs: jobs || [],
-    activities: activities || [],
-  });
 }
 
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, campaignUpdateSchema);
   if (!bodyRes.ok) return bodyRes.response;
 
   const { id } = await context.params;
-  const { supabase, organisationId } = authRes.auth;
+  const { db, organisationId } = authRes.auth;
 
-  const { data: campaign, error } = await supabase
-    .from('campaigns')
-    .update(bodyRes.data)
-    .eq('id', id)
-    .eq('organisation_id', organisationId)
-    .select('*')
-    .maybeSingle();
+  try {
+    const existing = await db.getDoc<Campaign>('campaigns', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Campaign not found.', 404);
+    }
 
-  if (error || !campaign) {
-    return apiError(error?.message || 'Campaign not found.', error ? 500 : 404);
+    const campaign = await db.patchDoc<Campaign>(
+      'campaigns',
+      id,
+      bodyRes.data as Record<string, unknown>
+    );
+    return NextResponse.json({ campaign });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to update campaign.', 500);
   }
-
-  return NextResponse.json({ campaign });
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { id } = await context.params;
-  const { supabase, organisationId } = authRes.auth;
+  const { db, organisationId } = authRes.auth;
 
-  const { error } = await supabase
-    .from('campaigns')
-    .delete()
-    .eq('id', id)
-    .eq('organisation_id', organisationId);
+  try {
+    const existing = await db.getDoc<Campaign>('campaigns', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Campaign not found.', 404);
+    }
 
-  if (error) return apiError(error.message, 500);
-  return NextResponse.json({ deleted: true });
+    await db.deleteDoc('campaigns', id);
+    return NextResponse.json({ deleted: true });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to delete campaign.', 500);
+  }
 }

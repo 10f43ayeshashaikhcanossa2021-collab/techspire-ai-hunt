@@ -1,10 +1,10 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 import {
   normalizeComparableText,
   normalizeDomain,
   normalizePhone,
 } from '@/lib/utils/normalization';
-import type { DiscoveredBusinessRecord, Lead } from '@/types/domain';
+import type { DiscoveredBusinessRecord, DuplicateDecision, Lead } from '@/types/domain';
 
 export interface DeduplicationMatchResult {
   action: 'create_new' | 'merge_into_existing' | 'create_with_phone_notice';
@@ -30,11 +30,10 @@ export class DeduplicationService {
         | 'normalized_phone'
       >
     >,
-    existingSourceKeys: Map<string, string> // `${source_name}::${source_identifier}` -> lead_id
+    existingSourceKeys: Map<string, string>
   ): DeduplicationMatchResult {
     const reasons: string[] = [];
 
-    // 1. Exact source identifier match
     if (candidate.source_identifier) {
       const sourceKey = `${candidate.source_name}::${candidate.source_identifier}`;
       const matchedId = existingSourceKeys.get(sourceKey);
@@ -109,19 +108,17 @@ export class DeduplicationService {
   }
 
   static async undoDecision(
-    supabase: SupabaseClient,
+    db: FirestoreRestClient,
     organisationId: string,
     decisionId: string,
     actorId: string
   ): Promise<{ restoredLeadId: string }> {
-    const { data: decision, error } = await supabase
-      .from('duplicate_decisions')
-      .select('*')
-      .eq('id', decisionId)
-      .eq('organisation_id', organisationId)
-      .maybeSingle();
+    const decision = await db.getDoc<DuplicateDecision>(
+      'duplicate_decisions',
+      decisionId
+    );
 
-    if (error || !decision) {
+    if (!decision || decision.organisation_id !== organisationId) {
       throw new Error('Duplicate decision record not found.');
     }
 
@@ -132,61 +129,101 @@ export class DeduplicationService {
     const payload = decision.duplicate_payload as Partial<DiscoveredBusinessRecord>;
     const normalizedDomain = normalizeDomain(payload.website_url);
     const normalizedPhone = normalizePhone(payload.public_phone);
+    const nowIso = new Date().toISOString();
 
-    const { data: createdLead, error: insertErr } = await supabase
-      .from('leads')
-      .insert({
+    const business = await db.createDoc(
+      'businesses',
+      {
         organisation_id: organisationId,
         campaign_id: decision.campaign_id,
-        business_name: payload.business_name || 'Restored Business',
-        category: payload.category || 'General Business',
-        address: payload.address || '',
-        locality: payload.locality || '',
-        city: payload.city || '',
-        state: payload.state || '',
-        country: payload.country || '',
-        website_url: payload.website_url || null,
+        business_name: (payload.business_name || 'Restored Business').slice(0, 200),
+        category: (payload.category || 'General Business').slice(0, 120),
+        address: (payload.address || '').slice(0, 300),
+        locality: (payload.locality || '').slice(0, 120),
+        city: (payload.city || '').slice(0, 120),
+        state: (payload.state || '').slice(0, 120),
+        country: (payload.country || '').slice(0, 100),
+        website_url: payload.website_url ? payload.website_url.slice(0, 500) : null,
         normalized_domain: normalizedDomain,
-        public_phone: payload.public_phone || null,
+        public_phone: payload.public_phone ? payload.public_phone.slice(0, 60) : null,
         normalized_phone: normalizedPhone,
-        public_email: payload.public_email || null,
-        status: 'new',
-        pipeline_stage: 'New',
-        notes: 'Restored by undoing duplicate merge.',
-      })
-      .select('id')
-      .single();
+        public_email: payload.public_email ? payload.public_email.slice(0, 160) : null,
+        source_name: (payload.source_name || 'Duplicate Restore').slice(0, 120),
+        source_url: payload.source_url ? payload.source_url.slice(0, 500) : null,
+        source_identifier: null,
+        evidence_type: (payload.evidence_type || 'restored_duplicate').slice(0, 80),
+      },
+      { hasUpdatedAt: false }
+    );
 
-    if (insertErr || !createdLead) {
-      throw new Error(insertErr?.message || 'Failed to restore lead from duplicate decision.');
-    }
-
-    if (payload.source_name) {
-      await supabase.from('lead_sources').insert({
-        organisation_id: organisationId,
-        lead_id: createdLead.id,
-        source_name: payload.source_name,
-        source_url: payload.source_url || null,
-        source_identifier: null, // avoid conflict with existing source identifier on primary
-        evidence_type: payload.evidence_type || 'restored_duplicate',
-      });
-    }
-
-    await supabase
-      .from('duplicate_decisions')
-      .update({ decision: 'undone', undone_at: new Date().toISOString() })
-      .eq('id', decisionId)
-      .eq('organisation_id', organisationId);
-
-    await supabase.from('activities').insert({
+    const createdLead = await db.createDoc<Lead>('leads', {
       organisation_id: organisationId,
       campaign_id: decision.campaign_id,
-      lead_id: createdLead.id,
-      activity_type: 'duplicate_undone',
-      description: `Restored "${payload.business_name || 'Lead'}" as a separate record.`,
-      actor_id: actorId,
+      business_id: business.id,
+      business_name: (payload.business_name || 'Restored Business').slice(0, 200),
+      category: (payload.category || 'General Business').slice(0, 120),
+      address: (payload.address || '').slice(0, 300),
+      locality: (payload.locality || '').slice(0, 120),
+      city: (payload.city || '').slice(0, 120),
+      state: (payload.state || '').slice(0, 120),
+      country: (payload.country || '').slice(0, 100),
+      website_url: payload.website_url ? payload.website_url.slice(0, 500) : null,
+      normalized_domain: normalizedDomain,
+      public_phone: payload.public_phone ? payload.public_phone.slice(0, 60) : null,
+      normalized_phone: normalizedPhone,
+      public_email: payload.public_email ? payload.public_email.slice(0, 160) : null,
+      status: 'new',
+      pipeline_stage: 'New',
+      notes: 'Restored by undoing duplicate merge.',
+      owner_id: null,
+      service_interest: '',
+      deal_value: null,
+      lost_reason: '',
+      last_activity_at: nowIso,
+      next_followup_at: null,
     });
 
-    return { restoredLeadId: createdLead.id as string };
+    if (payload.source_name) {
+      await db.createDoc(
+        'research_evidence',
+        {
+          organisation_id: organisationId,
+          lead_id: createdLead.id,
+          business_id: business.id,
+          evidence_kind: 'source',
+          source_name: payload.source_name.slice(0, 120),
+          source_url: payload.source_url ? payload.source_url.slice(0, 500) : null,
+          source_identifier: null,
+          evidence_type: (payload.evidence_type || 'restored_duplicate').slice(0, 80),
+          collected_at: nowIso,
+        },
+        { hasUpdatedAt: false }
+      );
+    }
+
+    await db.patchDoc(
+      'duplicate_decisions',
+      decisionId,
+      {
+        decision: 'undone',
+        undone_at: nowIso,
+      },
+      { hasUpdatedAt: false }
+    );
+
+    await db.createDoc(
+      'activities',
+      {
+        organisation_id: organisationId,
+        campaign_id: decision.campaign_id,
+        lead_id: createdLead.id,
+        activity_type: 'duplicate_undone',
+        description: `Restored "${payload.business_name || 'Lead'}" as a separate record.`,
+        actor_id: actorId,
+      },
+      { hasUpdatedAt: false }
+    );
+
+    return { restoredLeadId: createdLead.id };
   }
 }

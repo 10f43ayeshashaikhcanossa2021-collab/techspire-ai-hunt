@@ -26,11 +26,15 @@ import {
   SCORE_DISCLAIMER,
   TECHSPIRE_SERVICES,
 } from '@/lib/constants';
+import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Activity, Lead, ManualActivityType } from '@/types/domain';
 
 export default function LeadDetailsPage() {
   const params = useParams<{ id: string }>();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
 
   const [lead, setLead] = useState<Lead | null>(null);
@@ -58,9 +62,13 @@ export default function LeadDetailsPage() {
   const [followupNotes, setFollowupNotes] = useState('');
 
   const loadLead = useCallback(async () => {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const res = await fetch(`/api/leads/${params.id}`, { cache: 'no-store' });
+      const res = await apiFetch(`/api/leads/${params.id}`, { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         const l = data.lead as Lead;
@@ -75,23 +83,30 @@ export default function LeadDetailsPage() {
     } finally {
       setLoading(false);
     }
-  }, [params.id]);
+  }, [firebaseConfigured, user, params.id]);
 
   useEffect(() => {
-    loadLead();
+    void loadLead();
   }, [loadLead]);
+
+  useOrgRealtime(
+    ['leads', 'research_evidence', 'ai_reports', 'pitch_drafts', 'activities', 'follow_ups', 'deals'],
+    () => {
+      void loadLead();
+    }
+  );
 
   const handleAudit = async () => {
     setRunningAudit(true);
     try {
-      const res = await fetch(`/api/leads/${params.id}/research`, { method: 'POST' });
+      const res = await apiFetch(`/api/leads/${params.id}/research`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         toast({ title: 'Audit error', description: data.error, variant: 'error' });
         return;
       }
       toast({ title: 'Website audit completed', variant: 'success' });
-      loadLead();
+      void loadLead();
     } finally {
       setRunningAudit(false);
     }
@@ -100,7 +115,7 @@ export default function LeadDetailsPage() {
   const handleAnalyse = async () => {
     setRunningAi(true);
     try {
-      const res = await fetch(`/api/leads/${params.id}/analyse`, { method: 'POST' });
+      const res = await apiFetch(`/api/leads/${params.id}/analyse`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         toast({ title: 'AI analysis error', description: data.error, variant: 'error' });
@@ -116,7 +131,7 @@ export default function LeadDetailsPage() {
   const handleGeneratePitches = async () => {
     setGeneratingPitches(true);
     try {
-      const res = await fetch('/api/pitches', {
+      const res = await apiFetch('/api/pitches', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -144,7 +159,7 @@ export default function LeadDetailsPage() {
     e.preventDefault();
     setSavingCrm(true);
     try {
-      const res = await fetch(`/api/leads/${params.id}`, {
+      const res = await apiFetch(`/api/leads/${params.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -169,7 +184,7 @@ export default function LeadDetailsPage() {
     setSavingActivity(true);
     try {
       const selectedOpt = MANUAL_ACTIVITY_OPTIONS.find((o) => o.type === manualActivityType);
-      const res = await fetch('/api/activities', {
+      const res = await apiFetch('/api/activities', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -195,7 +210,7 @@ export default function LeadDetailsPage() {
   const handleScheduleFollowup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!followupDue) return;
-    const res = await fetch('/api/followups', {
+    const res = await apiFetch('/api/followups', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

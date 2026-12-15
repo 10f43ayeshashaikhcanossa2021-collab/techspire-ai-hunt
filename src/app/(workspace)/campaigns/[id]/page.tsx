@@ -30,11 +30,15 @@ import {
   CAMPAIGN_OBJECTIVES,
   TECHSPIRE_SERVICES,
 } from '@/lib/constants';
+import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Activity, Campaign, DiscoveryJob, Lead } from '@/types/domain';
 
 export default function CampaignDetailPage() {
   const params = useParams<{ id: string }>();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
   const [campaign, setCampaign] = useState<Campaign | null>(null);
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -71,9 +75,13 @@ export default function CampaignDetailPage() {
   };
 
   const loadData = useCallback(async () => {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
-      const res = await fetch(`/api/campaigns/${params.id}`, { cache: 'no-store' });
+      const res = await apiFetch(`/api/campaigns/${params.id}`, { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         setCampaign(data.campaign);
@@ -85,16 +93,20 @@ export default function CampaignDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [params.id]);
+  }, [firebaseConfigured, user, params.id]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  useOrgRealtime(['campaigns', 'leads', 'research_jobs', 'activities'], () => {
+    void loadData();
+  });
 
   const toggleStatus = async () => {
     if (!campaign) return;
     const action = campaign.status === 'active' ? 'pause' : 'start';
-    const res = await fetch(`/api/campaigns/${campaign.id}/${action}`, {
+    const res = await apiFetch(`/api/campaigns/${campaign.id}/${action}`, {
       method: 'POST',
     });
     if (res.ok) {
@@ -102,14 +114,14 @@ export default function CampaignDetailPage() {
         title: action === 'pause' ? 'Campaign paused' : 'Campaign started',
         variant: 'success',
       });
-      loadData();
+      void loadData();
     }
   };
 
   const handleArchive = async () => {
     if (!campaign) return;
     const nextStatus = campaign.status === 'archived' ? 'active' : 'archived';
-    const res = await fetch(`/api/campaigns/${campaign.id}`, {
+    const res = await apiFetch(`/api/campaigns/${campaign.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: nextStatus }),
@@ -119,7 +131,7 @@ export default function CampaignDetailPage() {
         title: nextStatus === 'archived' ? 'Campaign archived' : 'Campaign restored',
         variant: 'info',
       });
-      loadData();
+      void loadData();
     }
   };
 
@@ -139,7 +151,7 @@ export default function CampaignDetailPage() {
 
     setSaving(true);
     try {
-      const res = await fetch(`/api/campaigns/${campaign.id}`, {
+      const res = await apiFetch(`/api/campaigns/${campaign.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -163,7 +175,7 @@ export default function CampaignDetailPage() {
       }
       toast({ title: 'Campaign updated', variant: 'success' });
       setEditing(false);
-      loadData();
+      void loadData();
     } finally {
       setSaving(false);
     }

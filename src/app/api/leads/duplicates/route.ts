@@ -1,17 +1,22 @@
 import { NextResponse } from 'next/server';
 import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import type { DuplicateDecision } from '@/types/domain';
 
-export async function GET() {
-  const authRes = await requireApiAuth();
+export async function GET(request: Request) {
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
-  const { data, error } = await authRes.auth.supabase
-    .from('duplicate_decisions')
-    .select('*')
-    .eq('organisation_id', authRes.auth.organisationId)
-    .order('created_at', { ascending: false })
-    .limit(50);
+  try {
+    const decisions = await authRes.auth.db.listByOrg<DuplicateDecision>(
+      'duplicate_decisions',
+      authRes.auth.organisationId,
+      {
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }
+    );
 
-  if (error) return apiError(error.message, 500);
-  return NextResponse.json({ decisions: data || [] });
+    return NextResponse.json({ decisions: decisions.slice(0, 50) });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to load duplicates.', 500);
+  }
 }

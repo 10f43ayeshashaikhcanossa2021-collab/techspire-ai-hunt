@@ -13,11 +13,13 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Select } from '@/components/ui/select';
 import { Tabs } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Followup, Lead } from '@/types/domain';
 
 export default function FollowupsPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
   const [followups, setFollowups] = useState<Followup[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -28,15 +30,15 @@ export default function FollowupsPage() {
   const [loading, setLoading] = useState(true);
 
   const loadAll = useCallback(async () => {
-    if (!supabaseConfigured || !user) {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
       const [fRes, lRes] = await Promise.all([
-        fetch('/api/followups', { cache: 'no-store' }),
-        fetch('/api/leads', { cache: 'no-store' }),
+        apiFetch('/api/followups', { cache: 'no-store' }),
+        apiFetch('/api/leads', { cache: 'no-store' }),
       ]);
       if (fRes.ok) {
         const fData = await fRes.json();
@@ -51,16 +53,20 @@ export default function FollowupsPage() {
     } finally {
       setLoading(false);
     }
-  }, [supabaseConfigured, user, leadId]);
+  }, [firebaseConfigured, user, leadId]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
+
+  useOrgRealtime(['follow_ups', 'leads'], () => {
+    void loadAll();
+  });
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadId || !dueAt) return;
-    const res = await fetch('/api/followups', {
+    const res = await apiFetch('/api/followups', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -73,12 +79,12 @@ export default function FollowupsPage() {
       toast({ title: 'Follow-up scheduled', variant: 'success' });
       setDueAt('');
       setNotes('');
-      loadAll();
+      void loadAll();
     }
   };
 
   const markComplete = async (id: string) => {
-    const res = await fetch(`/api/followups/${id}`, {
+    const res = await apiFetch(`/api/followups/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'completed' }),

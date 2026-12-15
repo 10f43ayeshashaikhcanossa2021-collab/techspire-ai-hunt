@@ -1,0 +1,783 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Hardened Global Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 160 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || ((data[key] is int || data[key] is float) && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] == null || data[key] is bool;
+    }
+
+    function isOrgMember(orgId) {
+      return isSignedIn()
+        && isValidId(orgId)
+        && exists(/databases/$(database)/documents/memberships/$(orgId + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/memberships/$(orgId + '_' + request.auth.uid)).data.status == 'active';
+    }
+
+    function isOrgAdmin(orgId) {
+      return isOrgMember(orgId)
+        && get(/databases/$(database)/documents/memberships/$(orgId + '_' + request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    function campaignBelongsToOrg(campaignId, orgId) {
+      return isValidId(campaignId)
+        && exists(/databases/$(database)/documents/campaigns/$(campaignId))
+        && get(/databases/$(database)/documents/campaigns/$(campaignId)).data.organisation_id == orgId;
+    }
+
+    function leadBelongsToOrg(leadId, orgId) {
+      return isValidId(leadId)
+        && exists(/databases/$(database)/documents/leads/$(leadId))
+        && get(/databases/$(database)/documents/leads/$(leadId)).data.organisation_id == orgId;
+    }
+
+    function dealBelongsToOrg(dealId, orgId) {
+      return isValidId(dealId)
+        && exists(/databases/$(database)/documents/deals/$(dealId))
+        && get(/databases/$(database)/documents/deals/$(dealId)).data.organisation_id == orgId;
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'display_name', 'organisation_id', 'role', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['uid', 'email', 'display_name', 'organisation_id', 'role', 'created_at', 'updated_at'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.display_name is string && data.display_name.size() >= 1 && data.display_name.size() <= 120
+        && isValidId(data.organisation_id)
+        && data.role in ['owner', 'admin', 'member']
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidProfile(data) {
+      return data.keys().hasAll(['id', 'uid', 'organisation_id', 'display_name', 'role', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'uid', 'organisation_id', 'display_name', 'role', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.uid)
+        && isValidId(data.organisation_id)
+        && data.display_name is string && data.display_name.size() >= 1 && data.display_name.size() <= 120
+        && data.role in ['owner', 'admin', 'member']
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidOrganisation(data) {
+      return data.keys().hasAll(['id', 'name', 'owner_id', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'name', 'owner_id', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isValidId(data.owner_id)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMembership(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'user_id', 'role', 'status', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'user_id', 'role', 'status', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.user_id)
+        && data.role in ['owner', 'admin', 'member']
+        && data.status in ['active', 'invited', 'revoked']
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'name', 'location', 'category', 'services', 'max_records', 'status', 'created_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'name', 'description', 'location', 'country', 'category', 'keywords', 'services', 'max_records', 'website_available_only', 'phone_available_only', 'locality_filter', 'min_score_filter', 'ideal_customer_profile', 'business_size', 'objective', 'status', 'created_by', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isOptionalString(data, 'description', 1000)
+        && data.location is string && data.location.size() >= 2 && data.location.size() <= 160
+        && isOptionalString(data, 'country', 100)
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 100
+        && isOptionalString(data, 'keywords', 200)
+        && data.services is list && data.services.size() >= 1 && data.services.size() <= 15 && data.services[0] is string
+        && (data.max_records is int || data.max_records is float) && data.max_records >= 1 && data.max_records <= 500
+        && isOptionalBool(data, 'website_available_only')
+        && isOptionalBool(data, 'phone_available_only')
+        && isOptionalString(data, 'locality_filter', 120)
+        && isOptionalNumber(data, 'min_score_filter', 0, 100)
+        && isOptionalString(data, 'ideal_customer_profile', 500)
+        && isOptionalString(data, 'business_size', 80)
+        && isOptionalString(data, 'objective', 160)
+        && data.status in ['draft', 'active', 'paused', 'completed', 'archived']
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidBusiness(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'business_name', 'category', 'source_name', 'evidence_type', 'created_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'business_name', 'category', 'address', 'locality', 'city', 'state', 'country', 'website_url', 'normalized_domain', 'public_phone', 'normalized_phone', 'public_email', 'source_name', 'source_url', 'source_identifier', 'evidence_type', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.campaign_id)
+        && data.business_name is string && data.business_name.size() >= 1 && data.business_name.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && isOptionalString(data, 'address', 300)
+        && isOptionalString(data, 'locality', 120)
+        && isOptionalString(data, 'city', 120)
+        && isOptionalString(data, 'state', 120)
+        && isOptionalString(data, 'country', 100)
+        && isOptionalString(data, 'website_url', 500)
+        && isOptionalString(data, 'normalized_domain', 255)
+        && isOptionalString(data, 'public_phone', 60)
+        && isOptionalString(data, 'normalized_phone', 60)
+        && isOptionalString(data, 'public_email', 160)
+        && data.source_name is string && data.source_name.size() >= 1 && data.source_name.size() <= 120
+        && isOptionalString(data, 'source_url', 500)
+        && isOptionalString(data, 'source_identifier', 200)
+        && data.evidence_type is string && data.evidence_type.size() >= 1 && data.evidence_type.size() <= 80
+        && data.created_at is timestamp;
+    }
+
+    function isValidLead(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'business_name', 'category', 'status', 'pipeline_stage', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'business_id', 'business_name', 'category', 'address', 'locality', 'city', 'state', 'country', 'website_url', 'normalized_domain', 'public_phone', 'normalized_phone', 'public_email', 'status', 'pipeline_stage', 'notes', 'owner_id', 'service_interest', 'deal_value', 'lost_reason', 'last_activity_at', 'next_followup_at', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.campaign_id)
+        && isOptionalString(data, 'business_id', 128)
+        && data.business_name is string && data.business_name.size() >= 1 && data.business_name.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && isOptionalString(data, 'address', 300)
+        && isOptionalString(data, 'locality', 120)
+        && isOptionalString(data, 'city', 120)
+        && isOptionalString(data, 'state', 120)
+        && isOptionalString(data, 'country', 100)
+        && isOptionalString(data, 'website_url', 500)
+        && isOptionalString(data, 'normalized_domain', 255)
+        && isOptionalString(data, 'public_phone', 60)
+        && isOptionalString(data, 'normalized_phone', 60)
+        && isOptionalString(data, 'public_email', 160)
+        && data.status in ['new', 'reviewed', 'skipped']
+        && data.pipeline_stage in ['New', 'Researched', 'Qualified', 'Pitch Ready', 'Contacted Manually', 'Responded', 'Interested', 'Not Interested', 'Meeting Scheduled', 'Proposal Shared', 'Won', 'Lost']
+        && isOptionalString(data, 'notes', 5000)
+        && isOptionalString(data, 'owner_id', 128)
+        && isOptionalString(data, 'service_interest', 200)
+        && isOptionalNumber(data, 'deal_value', 0, 1000000000)
+        && isOptionalString(data, 'lost_reason', 500)
+        && isOptionalString(data, 'last_activity_at', 64)
+        && isOptionalString(data, 'next_followup_at', 64)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidResearchJob(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'provider', 'status', 'created_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'provider', 'query_params', 'status', 'attempt_count', 'max_attempts', 'last_error', 'next_retry_at', 'results_count', 'saved_count', 'duplicate_count', 'created_by', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.campaign_id)
+        && data.provider in ['overpass', 'csv_import']
+        && (!('query_params' in data) || data.query_params is map)
+        && data.status in ['pending', 'running', 'completed', 'failed', 'cancelled']
+        && isOptionalNumber(data, 'attempt_count', 0, 20)
+        && isOptionalNumber(data, 'max_attempts', 1, 20)
+        && isOptionalString(data, 'last_error', 1000)
+        && isOptionalString(data, 'next_retry_at', 64)
+        && isOptionalNumber(data, 'results_count', 0, 10000)
+        && isOptionalNumber(data, 'saved_count', 0, 10000)
+        && isOptionalNumber(data, 'duplicate_count', 0, 10000)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidResearchEvidence(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'lead_id', 'evidence_kind', 'created_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'lead_id', 'business_id', 'evidence_kind', 'source_name', 'source_url', 'source_identifier', 'evidence_type', 'collected_at', 'pages_checked', 'site_status', 'extracted_content', 'findings', 'audited_at', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.lead_id)
+        && isOptionalString(data, 'business_id', 128)
+        && data.evidence_kind in ['source', 'website_audit']
+        && isOptionalString(data, 'source_name', 120)
+        && isOptionalString(data, 'source_url', 500)
+        && isOptionalString(data, 'source_identifier', 200)
+        && isOptionalString(data, 'evidence_type', 80)
+        && isOptionalString(data, 'collected_at', 64)
+        && (!('pages_checked' in data) || data.pages_checked == null || (data.pages_checked is list && data.pages_checked.size() <= 10))
+        && isOptionalString(data, 'site_status', 40)
+        && (!('extracted_content' in data) || data.extracted_content == null || data.extracted_content is map)
+        && (!('findings' in data) || data.findings == null || (data.findings is list && data.findings.size() <= 20))
+        && isOptionalString(data, 'audited_at', 64)
+        && data.created_at is timestamp;
+    }
+
+    function isValidAiReport(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'lead_id', 'model', 'prompt_version', 'output_json', 'score', 'score_breakdown', 'priority_band', 'confidence', 'human_review_required', 'created_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'lead_id', 'model', 'prompt_version', 'output_json', 'score', 'score_breakdown', 'priority_band', 'confidence', 'human_review_required', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.lead_id)
+        && data.model is string && data.model.size() >= 1 && data.model.size() <= 120
+        && data.prompt_version is string && data.prompt_version.size() >= 1 && data.prompt_version.size() <= 40
+        && data.output_json is map
+        && (data.score is int || data.score is float) && data.score >= 0 && data.score <= 100
+        && data.score_breakdown is map
+        && data.priority_band in ['high', 'medium', 'low']
+        && data.confidence in ['low', 'medium', 'high']
+        && data.human_review_required == true
+        && data.created_at is timestamp;
+    }
+
+    function isValidPitchDraft(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'lead_id', 'campaign_id', 'style', 'pitch_text', 'approved_by_founder', 'copied_count', 'created_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'lead_id', 'campaign_id', 'analysis_id', 'style', 'subject_line', 'pitch_text', 'introduction', 'observation', 'recommended_service', 'value_proposition', 'call_to_action', 'approved_by_founder', 'copied_count', 'last_copied_at', 'created_by', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.lead_id)
+        && isValidId(data.campaign_id)
+        && isOptionalString(data, 'analysis_id', 128)
+        && data.style in ['short', 'professional', 'friendly']
+        && isOptionalString(data, 'subject_line', 200)
+        && data.pitch_text is string && data.pitch_text.size() >= 10 && data.pitch_text.size() <= 4000
+        && isOptionalString(data, 'introduction', 600)
+        && isOptionalString(data, 'observation', 800)
+        && isOptionalString(data, 'recommended_service', 200)
+        && isOptionalString(data, 'value_proposition', 800)
+        && isOptionalString(data, 'call_to_action', 500)
+        && data.approved_by_founder is bool
+        && (data.copied_count is int || data.copied_count is float) && data.copied_count >= 0 && data.copied_count <= 100000
+        && isOptionalString(data, 'last_copied_at', 64)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidMessageDraft(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'pitch_id', 'lead_id', 'version_number', 'style', 'pitch_text', 'created_by', 'created_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'pitch_id', 'lead_id', 'version_number', 'style', 'subject_line', 'pitch_text', 'change_note', 'created_by', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.pitch_id)
+        && isValidId(data.lead_id)
+        && (data.version_number is int || data.version_number is float) && data.version_number >= 1 && data.version_number <= 10000
+        && data.style in ['short', 'professional', 'friendly']
+        && isOptionalString(data, 'subject_line', 200)
+        && data.pitch_text is string && data.pitch_text.size() >= 10 && data.pitch_text.size() <= 4000
+        && isOptionalString(data, 'change_note', 300)
+        && isValidId(data.created_by)
+        && data.created_at is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'activity_type', 'description', 'actor_id', 'created_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'lead_id', 'activity_type', 'description', 'actor_id', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isOptionalString(data, 'campaign_id', 128)
+        && isOptionalString(data, 'lead_id', 128)
+        && data.activity_type is string && data.activity_type.size() >= 1 && data.activity_type.size() <= 80
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 1200
+        && isValidId(data.actor_id)
+        && data.created_at is timestamp;
+    }
+
+    function isValidFollowUp(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'lead_id', 'due_at', 'status', 'assigned_to', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'lead_id', 'due_at', 'status', 'assigned_to', 'notes', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.lead_id)
+        && data.due_at is string && data.due_at.size() >= 1 && data.due_at.size() <= 64
+        && data.status in ['due', 'overdue', 'completed']
+        && isValidId(data.assigned_to)
+        && isOptionalString(data, 'notes', 1000)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidDeal(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'lead_id', 'stage', 'value', 'currency', 'owner_id', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'lead_id', 'stage', 'value', 'currency', 'expected_close_date', 'owner_id', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.lead_id)
+        && data.stage in ['Qualified', 'Meeting', 'Proposal', 'Negotiation', 'Won', 'Lost']
+        && (data.value is int || data.value is float) && data.value >= 0 && data.value <= 1000000000
+        && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 6
+        && isOptionalString(data, 'expected_close_date', 64)
+        && isValidId(data.owner_id)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidProposal(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'deal_id', 'title', 'amount', 'status', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'deal_id', 'title', 'amount', 'status', 'document_url', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.deal_id)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000000
+        && data.status in ['draft', 'sent', 'accepted', 'declined']
+        && isOptionalString(data, 'document_url', 500)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidDuplicateDecision(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'primary_lead_id', 'duplicate_payload', 'match_reasons', 'decision', 'decided_by', 'created_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'primary_lead_id', 'duplicate_payload', 'match_reasons', 'decision', 'decided_by', 'undone_at', 'created_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && isValidId(data.campaign_id)
+        && isValidId(data.primary_lead_id)
+        && data.duplicate_payload is map
+        && data.match_reasons is list && data.match_reasons.size() >= 1 && data.match_reasons.size() <= 10 && data.match_reasons[0] is string
+        && data.decision in ['merged', 'undone']
+        && isValidId(data.decided_by)
+        && isOptionalString(data, 'undone_at', 64)
+        && data.created_at is timestamp;
+    }
+
+    // =========================================================================
+    // Collections
+    // =========================================================================
+
+    // PII-isolated private user record (owner only, no list)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUser(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'owner'
+        && incoming().organisation_id == ('org_' + request.auth.uid)
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().role == existing().role
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'updated_at']);
+      allow delete: if false;
+    }
+
+    // Profiles (owner read/update; org members can read teammate profiles in same org)
+    match /profiles/{profileId} {
+      allow get: if isSignedIn() && isValidId(profileId) && (profileId == request.auth.uid || isOrgMember(existing().organisation_id));
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(profileId)
+        && profileId == request.auth.uid
+        && isValidProfile(incoming())
+        && incoming().id == request.auth.uid
+        && incoming().uid == request.auth.uid
+        && incoming().role == 'owner'
+        && incoming().organisation_id == ('org_' + request.auth.uid)
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(profileId)
+        && profileId == request.auth.uid
+        && isValidProfile(incoming())
+        && incoming().id == existing().id
+        && incoming().uid == existing().uid
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().role == existing().role
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'updated_at']);
+      allow delete: if false;
+    }
+
+    // Organisations
+    match /organisations/{organisationId} {
+      allow get: if isSignedIn() && isValidId(organisationId) && isOrgMember(organisationId);
+      allow list: if isSignedIn() && isOrgMember(existing().id);
+      allow create: if isVerifiedUser()
+        && isValidId(organisationId)
+        && organisationId == ('org_' + request.auth.uid)
+        && isValidOrganisation(incoming())
+        && incoming().id == organisationId
+        && incoming().owner_id == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && existsAfter(/databases/$(database)/documents/memberships/$(organisationId + '_' + request.auth.uid));
+      allow update: if isVerifiedUser()
+        && isValidId(organisationId)
+        && isOrgAdmin(organisationId)
+        && isValidOrganisation(incoming())
+        && incoming().id == existing().id
+        && incoming().owner_id == existing().owner_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updated_at']);
+      allow delete: if false;
+    }
+
+    // Memberships
+    match /memberships/{membershipId} {
+      allow get: if isSignedIn() && isValidId(membershipId) && (existing().user_id == request.auth.uid || isOrgMember(existing().organisation_id));
+      allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isOrgMember(existing().organisation_id));
+      allow create: if isVerifiedUser()
+        && isValidId(membershipId)
+        && isValidMembership(incoming())
+        && incoming().id == membershipId
+        && incoming().user_id == request.auth.uid
+        && incoming().role == 'owner'
+        && incoming().status == 'active'
+        && incoming().organisation_id == ('org_' + request.auth.uid)
+        && membershipId == (incoming().organisation_id + '_' + request.auth.uid)
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && existsAfter(/databases/$(database)/documents/organisations/$(incoming().organisation_id));
+      allow update, delete: if false;
+    }
+
+    // Campaigns
+    match /campaigns/{campaignId} {
+      allow get: if isSignedIn() && isValidId(campaignId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(campaignId)
+        && isValidCampaign(incoming())
+        && incoming().id == campaignId
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgMember(incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(campaignId)
+        && isValidCampaign(incoming())
+        && isOrgMember(existing().organisation_id)
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'location', 'country', 'category', 'keywords', 'services', 'max_records', 'website_available_only', 'phone_available_only', 'locality_filter', 'min_score_filter', 'ideal_customer_profile', 'business_size', 'objective', 'status', 'updated_at'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(campaignId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Canonical Discovered Businesses
+    match /businesses/{businessId} {
+      allow get: if isSignedIn() && isValidId(businessId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(businessId)
+        && isValidBusiness(incoming())
+        && incoming().id == businessId
+        && incoming().created_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && campaignBelongsToOrg(incoming().campaign_id, incoming().organisation_id);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(businessId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Leads
+    match /leads/{leadId} {
+      allow get: if isSignedIn() && isValidId(leadId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && incoming().id == leadId
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && campaignBelongsToOrg(incoming().campaign_id, incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(leadId)
+        && isValidLead(incoming())
+        && isOrgMember(existing().organisation_id)
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().campaign_id == existing().campaign_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pipeline_stage', 'notes', 'service_interest', 'deal_value', 'lost_reason', 'next_followup_at', 'owner_id', 'last_activity_at', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['public_phone', 'normalized_phone', 'public_email', 'pipeline_stage', 'status', 'last_activity_at', 'updated_at'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(leadId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Research Jobs (Discovery Jobs) with Terminal State Locking
+    match /research_jobs/{jobId} {
+      allow get: if isSignedIn() && isValidId(jobId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(jobId)
+        && isValidResearchJob(incoming())
+        && incoming().id == jobId
+        && incoming().created_by == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && campaignBelongsToOrg(incoming().campaign_id, incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(jobId)
+        && isValidResearchJob(incoming())
+        && isOrgMember(existing().organisation_id)
+        && existing().status in ['pending', 'running']
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().campaign_id == existing().campaign_id
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attempt_count', 'last_error', 'next_retry_at', 'results_count', 'saved_count', 'duplicate_count', 'updated_at']);
+      allow delete: if isVerifiedUser() && isValidId(jobId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Research Evidence (Sources & Website Audits - Append-only per check)
+    match /research_evidence/{evidenceId} {
+      allow get: if isSignedIn() && isValidId(evidenceId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(evidenceId)
+        && isValidResearchEvidence(incoming())
+        && incoming().id == evidenceId
+        && incoming().created_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && leadBelongsToOrg(incoming().lead_id, incoming().organisation_id);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(evidenceId) && isOrgMember(existing().organisation_id);
+    }
+
+    // AI Reports (Gemini Analysis + Score - Immutable once generated)
+    match /ai_reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(reportId)
+        && isValidAiReport(incoming())
+        && incoming().id == reportId
+        && incoming().created_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && leadBelongsToOrg(incoming().lead_id, incoming().organisation_id);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(reportId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Pitch Drafts (Active multi-style pitches per lead)
+    match /pitch_drafts/{pitchId} {
+      allow get: if isSignedIn() && isValidId(pitchId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(pitchId)
+        && isValidPitchDraft(incoming())
+        && incoming().id == pitchId
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && leadBelongsToOrg(incoming().lead_id, incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(pitchId)
+        && isValidPitchDraft(incoming())
+        && isOrgMember(existing().organisation_id)
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().lead_id == existing().lead_id
+        && incoming().campaign_id == existing().campaign_id
+        && incoming().style == existing().style
+        && incoming().created_by == existing().created_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['subject_line', 'pitch_text', 'approved_by_founder', 'copied_count', 'last_copied_at', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['analysis_id', 'subject_line', 'pitch_text', 'introduction', 'observation', 'recommended_service', 'value_proposition', 'call_to_action', 'approved_by_founder', 'updated_at'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(pitchId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Message Drafts (Immutable pitch version history snapshots)
+    match /message_drafts/{draftId} {
+      allow get: if isSignedIn() && isValidId(draftId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(draftId)
+        && isValidMessageDraft(incoming())
+        && incoming().id == draftId
+        && incoming().created_by == request.auth.uid
+        && incoming().created_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && leadBelongsToOrg(incoming().lead_id, incoming().organisation_id);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(draftId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Activities (Immutable timeline entries)
+    match /activities/{activityId} {
+      allow get: if isSignedIn() && isValidId(activityId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(activityId)
+        && isValidActivity(incoming())
+        && incoming().id == activityId
+        && incoming().actor_id == request.auth.uid
+        && incoming().created_at == request.time
+        && isOrgMember(incoming().organisation_id);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(activityId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Follow-Ups
+    match /follow_ups/{followupId} {
+      allow get: if isSignedIn() && isValidId(followupId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(followupId)
+        && isValidFollowUp(incoming())
+        && incoming().id == followupId
+        && incoming().assigned_to == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && leadBelongsToOrg(incoming().lead_id, incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(followupId)
+        && isValidFollowUp(incoming())
+        && isOrgMember(existing().organisation_id)
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().lead_id == existing().lead_id
+        && incoming().assigned_to == existing().assigned_to
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'due_at', 'notes', 'updated_at']);
+      allow delete: if isVerifiedUser() && isValidId(followupId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Deals
+    match /deals/{dealId} {
+      allow get: if isSignedIn() && isValidId(dealId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(dealId)
+        && isValidDeal(incoming())
+        && incoming().id == dealId
+        && incoming().owner_id == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && leadBelongsToOrg(incoming().lead_id, incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(dealId)
+        && isValidDeal(incoming())
+        && isOrgMember(existing().organisation_id)
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().lead_id == existing().lead_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['stage', 'value', 'currency', 'expected_close_date', 'updated_at']);
+      allow delete: if isVerifiedUser() && isValidId(dealId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Proposals
+    match /proposals/{proposalId} {
+      allow get: if isSignedIn() && isValidId(proposalId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(proposalId)
+        && isValidProposal(incoming())
+        && incoming().id == proposalId
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && dealBelongsToOrg(incoming().deal_id, incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(proposalId)
+        && isValidProposal(incoming())
+        && isOrgMember(existing().organisation_id)
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().deal_id == existing().deal_id
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'amount', 'status', 'document_url', 'updated_at']);
+      allow delete: if isVerifiedUser() && isValidId(proposalId) && isOrgMember(existing().organisation_id);
+    }
+
+    // Duplicate Decisions (Terminal state locking once undone)
+    match /duplicate_decisions/{decisionId} {
+      allow get: if isSignedIn() && isValidId(decisionId) && isOrgMember(existing().organisation_id);
+      allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
+      allow create: if isVerifiedUser()
+        && isValidId(decisionId)
+        && isValidDuplicateDecision(incoming())
+        && incoming().id == decisionId
+        && incoming().decided_by == request.auth.uid
+        && incoming().decision == 'merged'
+        && incoming().created_at == request.time
+        && isOrgMember(incoming().organisation_id)
+        && campaignBelongsToOrg(incoming().campaign_id, incoming().organisation_id);
+      allow update: if isVerifiedUser()
+        && isValidId(decisionId)
+        && isValidDuplicateDecision(incoming())
+        && isOrgMember(existing().organisation_id)
+        && existing().decision == 'merged'
+        && incoming().decision == 'undone'
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().campaign_id == existing().campaign_id
+        && incoming().primary_lead_id == existing().primary_lead_id
+        && incoming().decided_by == existing().decided_by
+        && incoming().created_at == existing().created_at
+        && incoming().diff(existing()).affectedKeys().hasOnly(['decision', 'undone_at']);
+      allow delete: if false;
+    }
+  }
+}

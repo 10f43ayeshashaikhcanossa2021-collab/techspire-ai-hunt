@@ -2,12 +2,13 @@ import { NextResponse } from 'next/server';
 import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { PitchGenerationService } from '@/lib/services/PitchGenerationService';
 import { pitchUpdateSchema } from '@/lib/validation/schemas';
+import type { SalesPitch } from '@/types/domain';
 
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, pitchUpdateSchema);
@@ -15,7 +16,7 @@ export async function PATCH(
 
   const { id } = await context.params;
   try {
-    const service = new PitchGenerationService(authRes.auth.supabase);
+    const service = new PitchGenerationService(authRes.auth.db);
     const pitch = await service.updatePitch({
       organisationId: authRes.auth.organisationId,
       pitchId: id,
@@ -36,19 +37,24 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { id } = await context.params;
-  const { error } = await authRes.auth.supabase
-    .from('sales_pitches')
-    .delete()
-    .eq('id', id)
-    .eq('organisation_id', authRes.auth.organisationId);
+  const { db, organisationId } = authRes.auth;
 
-  if (error) return apiError(error.message, 500);
-  return NextResponse.json({ deleted: true });
+  try {
+    const existing = await db.getDoc<SalesPitch>('pitch_drafts', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Sales pitch not found.', 404);
+    }
+
+    await db.deleteDoc('pitch_drafts', id);
+    return NextResponse.json({ deleted: true });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to delete pitch.', 500);
+  }
 }

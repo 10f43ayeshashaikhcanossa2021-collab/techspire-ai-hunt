@@ -1,47 +1,58 @@
 import { NextResponse } from 'next/server';
 import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { followupUpdateSchema } from '@/lib/validation/schemas';
+import type { Followup } from '@/types/domain';
 
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, followupUpdateSchema);
   if (!bodyRes.ok) return bodyRes.response;
 
   const { id } = await context.params;
-  const { data: followup, error } = await authRes.auth.supabase
-    .from('followups')
-    .update(bodyRes.data)
-    .eq('id', id)
-    .eq('organisation_id', authRes.auth.organisationId)
-    .select('*')
-    .maybeSingle();
+  const { db, organisationId } = authRes.auth;
 
-  if (error || !followup) {
-    return apiError(error?.message || 'Follow-up not found.', error ? 500 : 404);
+  try {
+    const existing = await db.getDoc<Followup>('follow_ups', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Follow-up not found.', 404);
+    }
+
+    const followup = await db.patchDoc<Followup>(
+      'follow_ups',
+      id,
+      bodyRes.data as Record<string, unknown>
+    );
+
+    return NextResponse.json({ followup });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to update follow-up.', 500);
   }
-
-  return NextResponse.json({ followup });
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { id } = await context.params;
-  const { error } = await authRes.auth.supabase
-    .from('followups')
-    .delete()
-    .eq('id', id)
-    .eq('organisation_id', authRes.auth.organisationId);
+  const { db, organisationId } = authRes.auth;
 
-  if (error) return apiError(error.message, 500);
-  return NextResponse.json({ deleted: true });
+  try {
+    const existing = await db.getDoc<Followup>('follow_ups', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Follow-up not found.', 404);
+    }
+
+    await db.deleteDoc('follow_ups', id);
+    return NextResponse.json({ deleted: true });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to delete follow-up.', 500);
+  }
 }

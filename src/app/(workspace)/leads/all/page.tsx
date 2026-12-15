@@ -13,11 +13,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs } from '@/components/ui/tabs';
 import { PIPELINE_STAGES } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { DuplicateDecision, Lead } from '@/types/domain';
 
 export default function AllLeadsPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
   const [tab, setTab] = useState('leads');
   const [stageFilter, setStageFilter] = useState('all');
@@ -25,10 +27,10 @@ export default function AllLeadsPage() {
   const [decisions, setDecisions] = useState<DuplicateDecision[]>([]);
 
   const loadAll = useCallback(async () => {
-    if (!supabaseConfigured || !user) return;
+    if (!firebaseConfigured || !user || !user.emailVerified) return;
     const [lRes, dRes] = await Promise.all([
-      fetch(`/api/leads?stage=${encodeURIComponent(stageFilter)}`, { cache: 'no-store' }),
-      fetch('/api/leads/duplicates', { cache: 'no-store' }),
+      apiFetch(`/api/leads?stage=${encodeURIComponent(stageFilter)}`, { cache: 'no-store' }),
+      apiFetch('/api/leads/duplicates', { cache: 'no-store' }),
     ]);
     if (lRes.ok) {
       const lData = await lRes.json();
@@ -38,14 +40,18 @@ export default function AllLeadsPage() {
       const dData = await dRes.json();
       setDecisions(dData.decisions || []);
     }
-  }, [supabaseConfigured, user, stageFilter]);
+  }, [firebaseConfigured, user, stageFilter]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
 
+  useOrgRealtime(['leads', 'duplicate_decisions'], () => {
+    void loadAll();
+  });
+
   const handleUndo = async (decisionId: string) => {
-    const res = await fetch(`/api/leads/duplicates/${decisionId}/undo`, {
+    const res = await apiFetch(`/api/leads/duplicates/${decisionId}/undo`, {
       method: 'POST',
     });
     const data = await res.json();

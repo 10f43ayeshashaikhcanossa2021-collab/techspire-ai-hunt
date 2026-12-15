@@ -1,8 +1,19 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { User } from '@supabase/supabase-js';
-import { createClient, isSupabaseClientConfigured } from '@/lib/supabase/client';
+import {
+  onAuthStateChanged,
+  reload,
+  sendEmailVerification,
+  signOut as firebaseSignOut,
+  type User,
+} from 'firebase/auth';
+import {
+  ensureUserWorkspace,
+  getFirebaseAuth,
+  isFirebaseClientConfigured,
+  testFirestoreConnection,
+} from '@/lib/firebase/client';
 import type { Organisation, Profile } from '@/types/domain';
 
 interface AuthContextValue {
@@ -10,8 +21,10 @@ interface AuthContextValue {
   profile: Profile | null;
   organisation: Organisation | null;
   loading: boolean;
-  supabaseConfigured: boolean;
+  authReady: boolean;
+  firebaseConfigured: boolean;
   refreshProfile: () => Promise<void>;
+  resendVerificationEmail: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -22,9 +35,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [organisation, setOrganisation] = useState<Organisation | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const configured = isSupabaseClientConfigured();
+  const configured = isFirebaseClientConfigured();
 
-  const loadWorkspaceProfile = useCallback(async (currentUser: User | null) => {
+  const syncWorkspace = useCallback(async (currentUser: User | null) => {
     if (!currentUser) {
       setProfile(null);
       setOrganisation(null);
@@ -32,26 +45,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     try {
-      const res = await fetch('/api/profile', { cache: 'no-store' });
-      if (res.ok) {
-        const payload = await res.json();
-        setProfile(payload.profile ?? null);
-        setOrganisation(payload.organisation ?? null);
-      }
+      const ws = await ensureUserWorkspace(currentUser);
+      setProfile(ws.profile);
+      setOrganisation(ws.organisation);
     } catch {
-      // Leave profile null if unbootstrapped or offline
+      setProfile(null);
+      setOrganisation(null);
     }
   }, []);
 
   const refreshProfile = useCallback(async () => {
-    const supabase = createClient();
-    if (!supabase) return;
-    const {
-      data: { user: currentUser },
-    } = await supabase.auth.getUser();
-    setUser(currentUser);
-    await loadWorkspaceProfile(currentUser);
-  }, [loadWorkspaceProfile]);
+    const auth = getFirebaseAuth();
+    if (!auth) return;
+    const currentUser = auth.currentUser;
+    if (currentUser) {
+      await reload(currentUser).catch(() => undefined);
+      await currentUser.getIdToken(true).catch(() => undefined);
+    }
+    setUser(auth.currentUser ? ({ ...auth.currentUser } as User) : null);
+    await syncWorkspace(auth.currentUser);
+  }, [syncWorkspace]);
+
+  const resendVerificationEmail = useCallback(async () => {
+    const auth = getFirebaseAuth();
+    if (auth?.currentUser && !auth.currentUser.emailVerified) {
+      await sendEmailVerification(auth.currentUser);
+    }
+  }, []);
 
   useEffect(() => {
     if (!configured) {
@@ -59,44 +79,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const supabase = createClient();
-    if (!supabase) {
+    const auth = getFirebaseAuth();
+    if (!auth) {
       setLoading(false);
       return;
     }
 
     let mounted = true;
-
-    supabase.auth
-      .getUser()
-      .then(async ({ data }) => {
-        if (!mounted) return;
-        setUser(data.user ?? null);
-        await loadWorkspaceProfile(data.user ?? null);
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    const fallbackTimer = window.setTimeout(() => {
       if (!mounted) return;
-      const nextUser = session?.user ?? null;
-      setUser(nextUser);
-      loadWorkspaceProfile(nextUser);
-    });
+      setUser(auth.currentUser);
+      setLoading(false);
+      if (auth.currentUser) {
+        void syncWorkspace(auth.currentUser);
+      }
+    }, 2500);
+
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      (nextUser) => {
+        window.clearTimeout(fallbackTimer);
+        if (!mounted) return;
+        setUser(nextUser);
+        setLoading(false);
+        if (nextUser) {
+          void testFirestoreConnection();
+        }
+        void syncWorkspace(nextUser);
+      },
+      () => {
+        window.clearTimeout(fallbackTimer);
+        if (mounted) {
+          setUser(null);
+          setLoading(false);
+        }
+      }
+    );
 
     return () => {
       mounted = false;
-      subscription.unsubscribe();
+      window.clearTimeout(fallbackTimer);
+      unsubscribe();
     };
-  }, [configured, loadWorkspaceProfile]);
+  }, [configured, syncWorkspace]);
 
   const signOut = useCallback(async () => {
-    const supabase = createClient();
-    if (supabase) {
-      await supabase.auth.signOut();
+    const auth = getFirebaseAuth();
+    if (auth) {
+      await firebaseSignOut(auth);
     }
     setUser(null);
     setProfile(null);
@@ -110,8 +140,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         organisation,
         loading,
-        supabaseConfigured: configured,
+        authReady: !loading,
+        firebaseConfigured: configured,
         refreshProfile,
+        resendVerificationEmail,
         signOut,
       }}
     >

@@ -3,14 +3,37 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { signInWithEmailAndPassword, signInWithPopup } from 'firebase/auth';
 import { AuthShell } from '@/components/layout/AuthShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { SupabaseNotice } from '@/components/ui/supabase-notice';
-import { createClient, isSupabaseClientConfigured } from '@/lib/supabase/client';
+import { FirebaseNotice } from '@/components/ui/firebase-notice';
+import {
+  ensureUserWorkspace,
+  getFirebaseAuth,
+  googleProvider,
+  isFirebaseClientConfigured,
+} from '@/lib/firebase/client';
 import { useToast } from '@/hooks/useToast';
+
+function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code: unknown }).code)
+      : '';
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email/Password sign-in is not enabled yet in Firebase Console (Authentication → Sign-in method). Use "Continue with Google" below or enable Email/Password in Firebase Console.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Invalid email or password.';
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google sign-in popup was closed before completing.';
+  }
+  return err instanceof Error ? err.message : 'Authentication failed.';
+}
 
 export default function LoginPage() {
   const [email, setEmail] = useState('');
@@ -19,45 +42,61 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const router = useRouter();
   const { toast } = useToast();
-  const configured = isSupabaseClientConfigured();
+  const configured = isFirebaseClientConfigured();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const supabase = createClient();
-    if (!supabase) {
-      setError('Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY.');
+    const auth = getFirebaseAuth();
+    if (!auth) {
+      setError('Firebase is not configured.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const { error: authErr } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await Promise.race([
+        ensureUserWorkspace(cred.user).catch(() => null),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
+      toast({
+        title: 'Signed in',
+        description: 'Welcome back to TechSpire.',
+        variant: 'success',
       });
-      if (authErr) {
-        setError(authErr.message);
-        return;
-      }
-      toast({ title: 'Signed in', description: 'Welcome back to TechSpire.', variant: 'success' });
       router.push('/dashboard');
       router.refresh();
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleGoogleSignIn = async () => {
-    const supabase = createClient();
-    if (!supabase) return;
+    const auth = getFirebaseAuth();
+    if (!auth) return;
     setError('');
-    const redirectTo = `${window.location.origin}/auth/callback?next=/dashboard`;
-    const { error: oauthErr } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo },
-    });
-    if (oauthErr) setError(oauthErr.message);
+    setSubmitting(true);
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      await Promise.race([
+        ensureUserWorkspace(cred.user).catch(() => null),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]);
+      toast({
+        title: 'Signed in',
+        description: 'Welcome to TechSpire.',
+        variant: 'success',
+      });
+      router.push('/dashboard');
+      router.refresh();
+    } catch (err) {
+      setError(formatFirebaseAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -65,7 +104,7 @@ export default function LoginPage() {
       title="Sign in to your workspace"
       subtitle="Access campaigns, website audits, AI research, and CRM pipelines."
     >
-      {!configured && <SupabaseNotice compact />}
+      {!configured && <FirebaseNotice compact />}
 
       <Card>
         <CardContent className="p-6 space-y-4">
@@ -74,6 +113,25 @@ export default function LoginPage() {
               {error}
             </div>
           )}
+
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full"
+            disabled={!configured || submitting}
+            onClick={handleGoogleSignIn}
+          >
+            Continue with Google
+          </Button>
+
+          <div className="relative my-2">
+            <div className="absolute inset-0 flex items-center">
+              <span className="w-full border-t border-slate-200" />
+            </div>
+            <div className="relative flex justify-center text-xs uppercase">
+              <span className="bg-white px-2 text-slate-400">or sign in with email</span>
+            </div>
+          </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
@@ -116,25 +174,6 @@ export default function LoginPage() {
               {submitting ? 'Signing in...' : 'Sign in'}
             </Button>
           </form>
-
-          <div className="relative my-2">
-            <div className="absolute inset-0 flex items-center">
-              <span className="w-full border-t border-slate-200" />
-            </div>
-            <div className="relative flex justify-center text-xs uppercase">
-              <span className="bg-white px-2 text-slate-400">or</span>
-            </div>
-          </div>
-
-          <Button
-            type="button"
-            variant="outline"
-            className="w-full"
-            disabled={!configured}
-            onClick={handleGoogleSignIn}
-          >
-            Continue with Google
-          </Button>
         </CardContent>
       </Card>
 

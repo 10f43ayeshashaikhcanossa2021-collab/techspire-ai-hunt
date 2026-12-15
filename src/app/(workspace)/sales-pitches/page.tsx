@@ -25,13 +25,15 @@ import { Tabs } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { PITCH_STYLES } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Lead, PitchStyle, SalesPitch } from '@/types/domain';
 
 function SalesPitchesInner() {
   const searchParams = useSearchParams();
   const initialLeadId = searchParams.get('lead_id') || '';
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
 
   const [leads, setLeads] = useState<Lead[]>([]);
@@ -50,13 +52,13 @@ function SalesPitchesInner() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const loadLeadsAndPitches = useCallback(async () => {
-    if (!supabaseConfigured || !user) {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const lRes = await fetch('/api/leads', { cache: 'no-store' });
+      const lRes = await apiFetch('/api/leads', { cache: 'no-store' });
       if (lRes.ok) {
         const lData = await lRes.json();
         const lList = (lData.leads || []) as Lead[];
@@ -68,26 +70,31 @@ function SalesPitchesInner() {
     } finally {
       setLoading(false);
     }
-  }, [supabaseConfigured, user, selectedLeadId]);
+  }, [firebaseConfigured, user, selectedLeadId]);
 
   useEffect(() => {
-    loadLeadsAndPitches();
+    void loadLeadsAndPitches();
   }, [loadLeadsAndPitches]);
 
   const loadPitchesForLead = useCallback(async () => {
-    if (!selectedLeadId || !supabaseConfigured || !user) return;
-    const res = await fetch(`/api/pitches?lead_id=${selectedLeadId}`, {
+    if (!selectedLeadId || !firebaseConfigured || !user || !user.emailVerified) return;
+    const res = await apiFetch(`/api/pitches?lead_id=${selectedLeadId}`, {
       cache: 'no-store',
     });
     if (res.ok) {
       const data = await res.json();
       setPitches(data.pitches || []);
     }
-  }, [selectedLeadId, supabaseConfigured, user]);
+  }, [selectedLeadId, firebaseConfigured, user]);
 
   useEffect(() => {
-    loadPitchesForLead();
+    void loadPitchesForLead();
   }, [loadPitchesForLead]);
+
+  useOrgRealtime(['pitch_drafts', 'leads'], () => {
+    void loadLeadsAndPitches();
+    void loadPitchesForLead();
+  });
 
   const currentPitch = pitches.find((p) => p.style === activeStyle) || null;
 
@@ -108,7 +115,7 @@ function SalesPitchesInner() {
     if (!selectedLeadId) return;
     setGenerating(true);
     try {
-      const res = await fetch('/api/pitches', {
+      const res = await apiFetch('/api/pitches', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -137,7 +144,7 @@ function SalesPitchesInner() {
     if (!currentPitch) return;
     setSaving(true);
     try {
-      const res = await fetch(`/api/pitches/${currentPitch.id}`, {
+      const res = await apiFetch(`/api/pitches/${currentPitch.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -166,7 +173,7 @@ function SalesPitchesInner() {
     setTimeout(() => setCopiedId(null), 2500);
 
     // Record manual copy event in CRM without sending any automated message
-    await fetch(`/api/pitches/${currentPitch.id}`, {
+    await apiFetch(`/api/pitches/${currentPitch.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

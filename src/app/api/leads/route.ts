@@ -6,167 +6,218 @@ import {
   normalizeWebsiteUrl,
 } from '@/lib/utils/normalization';
 import { leadCreateSchema } from '@/lib/validation/schemas';
+import type {
+  AiAnalysis,
+  Campaign,
+  Lead,
+  SalesPitch,
+  WebsiteAudit,
+} from '@/types/domain';
+
+interface EvidenceDoc extends WebsiteAudit {
+  evidence_kind: string;
+}
 
 export async function GET(request: Request) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
-  const { supabase, organisationId } = authRes.auth;
+  const { db, organisationId } = authRes.auth;
   const { searchParams } = new URL(request.url);
   const campaignId = searchParams.get('campaign_id');
   const stage = searchParams.get('stage');
   const search = searchParams.get('search')?.trim().toLowerCase();
 
-  let query = supabase
-    .from('leads')
-    .select('*')
-    .eq('organisation_id', organisationId)
-    .order('created_at', { ascending: false });
+  try {
+    let leads = await db.listByOrg<Lead>('leads', organisationId, {
+      orderBy: { field: 'created_at', direction: 'desc' },
+    });
 
-  if (campaignId && campaignId !== 'all') {
-    query = query.eq('campaign_id', campaignId);
-  }
-  if (stage && stage !== 'all') {
-    query = query.eq('pipeline_stage', stage);
-  }
+    if (campaignId && campaignId !== 'all') {
+      leads = leads.filter((l) => l.campaign_id === campaignId);
+    }
+    if (stage && stage !== 'all') {
+      leads = leads.filter((l) => l.pipeline_stage === stage);
+    }
+    if (search) {
+      leads = leads.filter(
+        (l) =>
+          l.business_name.toLowerCase().includes(search) ||
+          l.category.toLowerCase().includes(search) ||
+          l.city.toLowerCase().includes(search) ||
+          (l.website_url || '').toLowerCase().includes(search)
+      );
+    }
 
-  const { data: leadsData, error } = await query;
-  if (error) return apiError(error.message, 500);
+    if (leads.length === 0) {
+      return NextResponse.json({ leads: [] });
+    }
 
-  let leads = leadsData || [];
-  if (search) {
-    leads = leads.filter(
-      (l) =>
-        (l.business_name as string).toLowerCase().includes(search) ||
-        (l.category as string).toLowerCase().includes(search) ||
-        (l.city as string).toLowerCase().includes(search) ||
-        ((l.website_url as string) || '').toLowerCase().includes(search)
-    );
-  }
+    const leadIdSet = new Set(leads.map((l) => l.id));
 
-  const leadIds = leads.map((l) => l.id as string);
-  if (leadIds.length === 0) {
-    return NextResponse.json({ leads: [] });
-  }
-
-  const [{ data: analyses }, { data: audits }, { data: campaigns }, { data: pitches }] =
-    await Promise.all([
-      supabase
-        .from('ai_analyses')
-        .select('*')
-        .eq('organisation_id', organisationId)
-        .in('lead_id', leadIds)
-        .order('created_at', { ascending: false }),
-      supabase
-        .from('website_audits')
-        .select('*')
-        .eq('organisation_id', organisationId)
-        .in('lead_id', leadIds)
-        .order('audited_at', { ascending: false }),
-      supabase
-        .from('campaigns')
-        .select('id, name, location, category, services')
-        .eq('organisation_id', organisationId),
-      supabase
-        .from('sales_pitches')
-        .select('*')
-        .eq('organisation_id', organisationId)
-        .in('lead_id', leadIds),
+    const [analyses, evidenceDocs, campaigns, pitches] = await Promise.all([
+      db.listByOrg<AiAnalysis>('ai_reports', organisationId, {
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+      db.listByOrg<EvidenceDoc>('research_evidence', organisationId, {
+        where: { evidence_kind: 'website_audit' },
+        orderBy: { field: 'audited_at', direction: 'desc' },
+      }),
+      db.listByOrg<Campaign>('campaigns', organisationId),
+      db.listByOrg<SalesPitch>('pitch_drafts', organisationId),
     ]);
 
-  const latestAnalysis = new Map<string, unknown>();
-  for (const a of analyses || []) {
-    if (!latestAnalysis.has(a.lead_id as string)) {
-      latestAnalysis.set(a.lead_id as string, a);
+    const latestAnalysis = new Map<string, AiAnalysis>();
+    for (const a of analyses) {
+      if (leadIdSet.has(a.lead_id) && !latestAnalysis.has(a.lead_id)) {
+        latestAnalysis.set(a.lead_id, a);
+      }
     }
-  }
 
-  const latestAudit = new Map<string, unknown>();
-  for (const au of audits || []) {
-    if (!latestAudit.has(au.lead_id as string)) {
-      latestAudit.set(au.lead_id as string, au);
+    const latestAudit = new Map<string, WebsiteAudit>();
+    for (const au of evidenceDocs) {
+      if (leadIdSet.has(au.lead_id) && !latestAudit.has(au.lead_id)) {
+        latestAudit.set(au.lead_id, au);
+      }
     }
+
+    const campaignMap = new Map<string, Pick<Campaign, 'id' | 'name' | 'location' | 'category' | 'services'>>();
+    for (const c of campaigns) {
+      campaignMap.set(c.id, {
+        id: c.id,
+        name: c.name,
+        location: c.location,
+        category: c.category,
+        services: c.services,
+      });
+    }
+
+    const pitchMap = new Map<string, SalesPitch[]>();
+    for (const p of pitches) {
+      if (!leadIdSet.has(p.lead_id)) continue;
+      const list = pitchMap.get(p.lead_id) || [];
+      list.push(p);
+      pitchMap.set(p.lead_id, list);
+    }
+
+    const enriched = leads.map((l) => ({
+      ...l,
+      latest_analysis: latestAnalysis.get(l.id) || null,
+      latest_audit: latestAudit.get(l.id) || null,
+      campaign: campaignMap.get(l.campaign_id) || null,
+      pitches: pitchMap.get(l.id) || [],
+    }));
+
+    return NextResponse.json({ leads: enriched });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to load leads.', 500);
   }
-
-  const campaignMap = new Map<string, unknown>();
-  for (const c of campaigns || []) {
-    campaignMap.set(c.id as string, c);
-  }
-
-  const pitchMap = new Map<string, unknown[]>();
-  for (const p of pitches || []) {
-    const lid = p.lead_id as string;
-    const list = pitchMap.get(lid) || [];
-    list.push(p);
-    pitchMap.set(lid, list);
-  }
-
-  const enriched = leads.map((l) => ({
-    ...l,
-    latest_analysis: latestAnalysis.get(l.id as string) || null,
-    latest_audit: latestAudit.get(l.id as string) || null,
-    campaign: campaignMap.get(l.campaign_id as string) || null,
-    pitches: pitchMap.get(l.id as string) || [],
-  }));
-
-  return NextResponse.json({ leads: enriched });
 }
 
 export async function POST(request: Request) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, leadCreateSchema);
   if (!bodyRes.ok) return bodyRes.response;
 
-  const { supabase, organisationId, user } = authRes.auth;
+  const { db, organisationId, user } = authRes.auth;
   const d = bodyRes.data;
 
-  const websiteUrl = normalizeWebsiteUrl(d.website_url);
-  const { data: lead, error } = await supabase
-    .from('leads')
-    .insert({
+  try {
+    const campaign = await db.getDoc<Campaign>('campaigns', d.campaign_id);
+    if (!campaign || campaign.organisation_id !== organisationId) {
+      return apiError('Target campaign not found in your organisation.', 404);
+    }
+
+    const websiteUrl = normalizeWebsiteUrl(d.website_url);
+    const normalizedDomain = normalizeDomain(websiteUrl);
+    const normalizedPhone = normalizePhone(d.public_phone);
+    const nowIso = new Date().toISOString();
+
+    const business = await db.createDoc(
+      'businesses',
+      {
+        organisation_id: organisationId,
+        campaign_id: d.campaign_id,
+        business_name: d.business_name.slice(0, 200),
+        category: d.category.slice(0, 120),
+        address: d.address.slice(0, 300),
+        locality: d.locality.slice(0, 120),
+        city: d.city.slice(0, 120),
+        state: d.state.slice(0, 120),
+        country: d.country.slice(0, 100),
+        website_url: websiteUrl ? websiteUrl.slice(0, 500) : null,
+        normalized_domain: normalizedDomain,
+        public_phone: d.public_phone ? d.public_phone.slice(0, 60) : null,
+        normalized_phone: normalizedPhone,
+        public_email: d.public_email ? d.public_email.slice(0, 160) : null,
+        source_name: d.source_name.slice(0, 120),
+        source_url: d.source_url ? d.source_url.slice(0, 500) : null,
+        source_identifier: null,
+        evidence_type: 'manual_entry',
+      },
+      { hasUpdatedAt: false }
+    );
+
+    const lead = await db.createDoc<Lead>('leads', {
       organisation_id: organisationId,
       campaign_id: d.campaign_id,
-      business_name: d.business_name,
-      category: d.category,
-      address: d.address,
-      locality: d.locality,
-      city: d.city,
-      state: d.state,
-      country: d.country,
-      website_url: websiteUrl,
-      normalized_domain: normalizeDomain(websiteUrl),
-      public_phone: d.public_phone || null,
-      normalized_phone: normalizePhone(d.public_phone),
-      public_email: d.public_email || null,
+      business_id: business.id,
+      business_name: d.business_name.slice(0, 200),
+      category: d.category.slice(0, 120),
+      address: d.address.slice(0, 300),
+      locality: d.locality.slice(0, 120),
+      city: d.city.slice(0, 120),
+      state: d.state.slice(0, 120),
+      country: d.country.slice(0, 100),
+      website_url: websiteUrl ? websiteUrl.slice(0, 500) : null,
+      normalized_domain: normalizedDomain,
+      public_phone: d.public_phone ? d.public_phone.slice(0, 60) : null,
+      normalized_phone: normalizedPhone,
+      public_email: d.public_email ? d.public_email.slice(0, 160) : null,
       status: 'new',
       pipeline_stage: 'New',
-      last_activity_at: new Date().toISOString(),
-    })
-    .select('*')
-    .single();
+      notes: '',
+      owner_id: null,
+      service_interest: '',
+      deal_value: null,
+      lost_reason: '',
+      last_activity_at: nowIso,
+      next_followup_at: null,
+    });
 
-  if (error || !lead) {
-    return apiError(error?.message || 'Failed to save lead.', 500);
+    await db.createDoc(
+      'research_evidence',
+      {
+        organisation_id: organisationId,
+        lead_id: lead.id,
+        business_id: business.id,
+        evidence_kind: 'source',
+        source_name: d.source_name.slice(0, 120),
+        source_url: d.source_url ? d.source_url.slice(0, 500) : null,
+        source_identifier: null,
+        evidence_type: 'manual_entry',
+        collected_at: nowIso,
+      },
+      { hasUpdatedAt: false }
+    );
+
+    await db.createDoc(
+      'activities',
+      {
+        organisation_id: organisationId,
+        campaign_id: d.campaign_id,
+        lead_id: lead.id,
+        activity_type: 'lead_created',
+        description: `Saved lead "${d.business_name}" manually.`,
+        actor_id: user.id,
+      },
+      { hasUpdatedAt: false }
+    );
+
+    return NextResponse.json({ lead }, { status: 201 });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to save lead.', 500);
   }
-
-  await supabase.from('lead_sources').insert({
-    organisation_id: organisationId,
-    lead_id: lead.id,
-    source_name: d.source_name,
-    source_url: d.source_url || null,
-    evidence_type: 'manual_entry',
-  });
-
-  await supabase.from('activities').insert({
-    organisation_id: organisationId,
-    campaign_id: d.campaign_id,
-    lead_id: lead.id,
-    activity_type: 'lead_created',
-    description: `Saved lead "${d.business_name}" manually.`,
-    actor_id: user.id,
-  });
-
-  return NextResponse.json({ lead }, { status: 201 });
 }

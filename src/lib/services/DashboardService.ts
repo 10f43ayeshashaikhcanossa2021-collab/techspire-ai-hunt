@@ -1,73 +1,57 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Activity, Campaign, DashboardMetrics, Lead } from '@/types/domain';
+import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
+import type { Activity, Campaign, DashboardMetrics, Deal, Followup, Lead } from '@/types/domain';
+
+interface EvidenceDoc {
+  id: string;
+  lead_id: string;
+  evidence_kind: string;
+}
+
+interface AiReportDoc {
+  id: string;
+  lead_id: string;
+  priority_band: string;
+  created_at: string;
+}
 
 export class DashboardService {
-  constructor(private readonly supabase: SupabaseClient) {}
+  constructor(private readonly db: FirestoreRestClient) {}
 
   async getMetrics(organisationId: string): Promise<DashboardMetrics> {
     const [
-      { data: campaignsData },
-      { data: leadsData },
-      { data: auditsData },
-      { data: analysesData },
-      { data: pitchesData },
-      { data: followupsData },
-      { data: dealsData },
-      { data: activitiesData },
+      campaigns,
+      leads,
+      evidenceDocs,
+      aiReports,
+      pitches,
+      followups,
+      deals,
+      activities,
     ] = await Promise.all([
-      this.supabase
-        .from('campaigns')
-        .select('id, name, status, location, category')
-        .eq('organisation_id', organisationId),
-      this.supabase
-        .from('leads')
-        .select('id, campaign_id, category, city, country, pipeline_stage')
-        .eq('organisation_id', organisationId),
-      this.supabase
-        .from('website_audits')
-        .select('lead_id')
-        .eq('organisation_id', organisationId),
-      this.supabase
-        .from('ai_analyses')
-        .select('lead_id, priority_band, created_at')
-        .eq('organisation_id', organisationId)
-        .order('created_at', { ascending: false }),
-      this.supabase
-        .from('sales_pitches')
-        .select('id')
-        .eq('organisation_id', organisationId),
-      this.supabase
-        .from('followups')
-        .select('id, status')
-        .eq('organisation_id', organisationId)
-        .in('status', ['due', 'overdue']),
-      this.supabase
-        .from('deals')
-        .select('id, stage, value')
-        .eq('organisation_id', organisationId),
-      this.supabase
-        .from('activities')
-        .select('*')
-        .eq('organisation_id', organisationId)
-        .order('created_at', { ascending: false })
-        .limit(12),
+      this.db.listByOrg<Campaign>('campaigns', organisationId),
+      this.db.listByOrg<Lead>('leads', organisationId),
+      this.db.listByOrg<EvidenceDoc>('research_evidence', organisationId),
+      this.db.listByOrg<AiReportDoc>('ai_reports', organisationId, {
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+      this.db.listByOrg<{ id: string }>('pitch_drafts', organisationId),
+      this.db.listByOrg<Followup>('follow_ups', organisationId),
+      this.db.listByOrg<Deal>('deals', organisationId),
+      this.db.listByOrg<Activity>('activities', organisationId, {
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
     ]);
 
-    const campaigns = (campaignsData || []) as Array<
-      Pick<Campaign, 'id' | 'name' | 'status' | 'location' | 'category'>
-    >;
-    const leads = (leadsData || []) as Array<
-      Pick<Lead, 'id' | 'campaign_id' | 'category' | 'city' | 'country' | 'pipeline_stage'>
-    >;
+    const auditedLeadIds = new Set(
+      evidenceDocs
+        .filter((e) => e.evidence_kind === 'website_audit')
+        .map((e) => e.lead_id)
+    );
 
-    const auditedLeadIds = new Set((auditsData || []).map((a) => a.lead_id as string));
-
-    // Latest analysis priority per lead
     const latestPriorityByLead = new Map<string, string>();
-    for (const row of analysesData || []) {
-      const leadId = row.lead_id as string;
-      if (!latestPriorityByLead.has(leadId)) {
-        latestPriorityByLead.set(leadId, row.priority_band as string);
+    for (const row of aiReports) {
+      if (!latestPriorityByLead.has(row.lead_id)) {
+        latestPriorityByLead.set(row.lead_id, row.priority_band);
       }
     }
     const priorities = Array.from(latestPriorityByLead.values());
@@ -81,7 +65,13 @@ export class DashboardService {
       )
     ).length;
 
-    const deals = (dealsData || []) as Array<{ id: string; stage: string; value: number }>;
+    const now = Date.now();
+    const dueFollowupsCount = followups.filter((f) => {
+      if (f.status === 'completed') return false;
+      const dueMs = new Date(f.due_at).getTime();
+      return f.status === 'due' || f.status === 'overdue' || dueMs < now;
+    }).length;
+
     const wonDeals = deals.filter((d) => d.stage === 'Won').length;
     const lostDeals = deals.filter((d) => d.stage === 'Lost').length;
     const pipelineValue = deals
@@ -118,8 +108,8 @@ export class DashboardService {
       high_priority_leads: highPriorityCount,
       medium_priority_leads: mediumPriorityCount,
       low_priority_leads: lowPriorityCount,
-      pitches_generated: (pitchesData || []).length,
-      followups_due: (followupsData || []).length,
+      pitches_generated: pitches.length,
+      followups_due: dueFollowupsCount,
       interested_leads: interestedCount,
       won_deals: wonDeals,
       lost_deals: lostDeals,
@@ -137,7 +127,7 @@ export class DashboardService {
           }))
           .slice(0, 6),
       },
-      recent_activities: (activitiesData || []) as Activity[],
+      recent_activities: activities.slice(0, 12),
     };
   }
 }

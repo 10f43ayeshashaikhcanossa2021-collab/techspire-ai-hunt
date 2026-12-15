@@ -1,17 +1,18 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { KeyRound, ServerCog } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageHeader } from '@/components/ui/page-header';
-import { createClient } from '@/lib/supabase/client';
+import { getFirebaseAuth } from '@/lib/firebase/client';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 
 interface HealthIntegrations {
-  supabase: boolean;
+  firebase: boolean;
   gemini: boolean;
   overpass: boolean;
   csv_import: boolean;
@@ -32,20 +33,24 @@ export default function SettingsPage() {
 
   const handlePasswordReset = async () => {
     if (!user?.email) return;
-    const supabase = createClient();
-    if (!supabase) return;
-    const { error } = await supabase.auth.resetPasswordForEmail(user.email, {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-    if (error) {
-      toast({ title: 'Reset error', description: error.message, variant: 'error' });
-      return;
+    const auth = getFirebaseAuth();
+    if (!auth) return;
+    try {
+      await sendPasswordResetEmail(auth, user.email, {
+        url: `${window.location.origin}/login`,
+      });
+      toast({
+        title: 'Password reset link sent',
+        description: `Check ${user.email} to update your password.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: 'Reset error',
+        description: err instanceof Error ? err.message : 'Unable to send reset email.',
+        variant: 'error',
+      });
     }
-    toast({
-      title: 'Password reset link sent',
-      description: `Check ${user.email} to update your password.`,
-      variant: 'success',
-    });
   };
 
   return (
@@ -66,7 +71,7 @@ export default function SettingsPage() {
           {integrations ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
-                ['Supabase Auth & PostgreSQL', integrations.supabase],
+                ['Firebase Auth & Cloud Firestore', integrations.firebase],
                 ['Gemini AI (@google/genai)', integrations.gemini],
                 ['OpenStreetMap / Overpass API', integrations.overpass],
                 ['CSV Import Engine', integrations.csv_import],

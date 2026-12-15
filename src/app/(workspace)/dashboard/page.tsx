@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   Activity,
@@ -24,6 +24,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { DashboardMetrics } from '@/types/domain';
 
 const EMPTY_METRICS: DashboardMetrics = {
@@ -50,23 +52,37 @@ const EMPTY_METRICS: DashboardMetrics = {
 };
 
 export default function DashboardPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const [metrics, setMetrics] = useState<DashboardMetrics>(EMPTY_METRICS);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (!supabaseConfigured || !user) {
+  const loadMetrics = useCallback(async () => {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
 
-    fetch('/api/dashboard/stats', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+    try {
+      const res = await apiFetch('/api/dashboard/stats', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
         if (data?.metrics) setMetrics(data.metrics);
-      })
-      .finally(() => setLoading(false));
-  }, [supabaseConfigured, user]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [firebaseConfigured, user]);
+
+  useEffect(() => {
+    void loadMetrics();
+  }, [loadMetrics]);
+
+  useOrgRealtime(
+    ['campaigns', 'leads', 'activities', 'follow_ups', 'deals'],
+    () => {
+      void loadMetrics();
+    }
+  );
 
   const kpiCards = [
     { label: 'Total Campaigns', value: metrics.total_campaigns, href: '/campaigns', icon: FolderKanban },

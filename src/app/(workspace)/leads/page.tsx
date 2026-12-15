@@ -12,11 +12,13 @@ import { PageHeader } from '@/components/ui/page-header';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Campaign, Lead } from '@/types/domain';
 
 export default function SavedLeadsPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
   const [leads, setLeads] = useState<Lead[]>([]);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
@@ -26,7 +28,7 @@ export default function SavedLeadsPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    if (!supabaseConfigured || !user) {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
@@ -37,8 +39,8 @@ export default function SavedLeadsPage() {
       if (search.trim()) qs.set('search', search.trim());
 
       const [lRes, cRes] = await Promise.all([
-        fetch(`/api/leads?${qs.toString()}`, { cache: 'no-store' }),
-        fetch('/api/campaigns', { cache: 'no-store' }),
+        apiFetch(`/api/leads?${qs.toString()}`, { cache: 'no-store' }),
+        apiFetch('/api/campaigns', { cache: 'no-store' }),
       ]);
       if (lRes.ok) {
         const lData = await lRes.json();
@@ -51,16 +53,20 @@ export default function SavedLeadsPage() {
     } finally {
       setLoading(false);
     }
-  }, [supabaseConfigured, user, campaignId, search]);
+  }, [firebaseConfigured, user, campaignId, search]);
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  useOrgRealtime(['leads', 'campaigns'], () => {
+    void loadData();
+  });
 
   const runQuickAction = async (leadId: string, action: 'research' | 'analyse') => {
     setBusyId(leadId);
     try {
-      const res = await fetch(`/api/leads/${leadId}/${action}`, { method: 'POST' });
+      const res = await apiFetch(`/api/leads/${leadId}/${action}`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         toast({ title: 'Action failed', description: data.error, variant: 'error' });

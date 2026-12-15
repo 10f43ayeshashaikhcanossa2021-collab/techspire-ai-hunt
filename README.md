@@ -2,7 +2,7 @@
 
 **Specification Alignment:** TechSpire AI Sales Hunter – 7-Week Development Tracker, Version 1.0
 
-TechSpire AI Sales Hunter is an AI-assisted B2B lead discovery, website research, lead scoring, personalised sales pitch generation, and manual CRM management platform built with **Next.js App Router (TypeScript)**, **Tailwind CSS v4**, **Supabase Auth & PostgreSQL (with Row Level Security)**, **OpenStreetMap / Overpass API**, **Cheerio**, and **Google Gemini (`@google/genai`)**.
+TechSpire AI Sales Hunter is an AI-assisted B2B lead discovery, website research, lead scoring, personalised sales pitch generation, and manual CRM management platform built with **Next.js App Router (TypeScript)**, **Tailwind CSS v4**, **Firebase Authentication & Cloud Firestore**, **OpenStreetMap / Overpass API**, **Cheerio**, and **Google Gemini (`@google/genai`)**.
 
 The founder reviews, edits, approves, copies, and manually contacts prospects—there is no automated messaging or bulk sending.
 
@@ -10,42 +10,52 @@ The founder reviews, edits, approves, copies, and manually contacts prospects—
 
 ## 1. Architecture Overview
 
-- **Frontend & Backend:** Next.js App Router (`src/app/`) with server-side Route Handlers (`src/app/api/**/route.ts`) and React Client/Server components.
-- **Database & Auth:** Supabase Auth + Supabase PostgreSQL (`@supabase/ssr`, `@supabase/supabase-js`) with multi-tenant `organisations` and `profiles` isolation enforced by Row Level Security (`public.current_user_organisation_id()`).
+- **Frontend & Backend:** Next.js App Router (`src/app/`) with server-side Route Handlers (`src/app/api/**/route.ts`), Firebase Web SDK real-time listeners (`onSnapshot`), and verified Firebase ID token Bearer authorization.
+- **Database & Auth:** Firebase Authentication (Email/Password + Email Verification + Google Sign-In) and Cloud Firestore (`firebase`, `firebase-admin` token verification + Cloud Firestore REST v1 client) with multi-tenant `organisations`, `memberships`, and `profiles` isolation enforced by Firestore Security Rules (`firestore.rules`).
 - **Discovery Providers:** Pluggable `DiscoveryProvider` abstraction defaulting to **OpenStreetMap / Overpass API** + **Nominatim** geocoding (`OverpassProvider.ts`) and a validated **CSV Upload Fallback** (`CsvImportProvider.ts`) with interactive column mapping.
 - **Website Research:** SSRF-hardened, `robots.txt`-aware Cheerio crawler (`WebsiteResearchService.ts`) checking homepage and permitted pages (`/about`, `/contact`, `/services`, `/booking`).
-- **AI Intelligence & Pitch Studio:** Server-side Gemini integration (`GeminiAnalysisService.ts`, `PitchGenerationService.ts`) via `@google/genai` (`gemini-4-hydrogen`) enforcing structured JSON schemas, prompt-injection isolation, multi-style pitch generation (`short`, `professional`, `friendly`), and revision versioning.
+- **AI Intelligence & Pitch Studio:** Server-side Gemini integration (`GeminiAnalysisService.ts`, `PitchGenerationService.ts`) via `@google/genai` enforcing structured JSON schemas, prompt-injection isolation, multi-style pitch generation (`short`, `professional`, `friendly`), and revision versioning.
 
 ---
 
-## 2. Database Schema & Row Level Security (Supabase)
+## 2. Cloud Firestore Collections & Security Rules
 
-Apply the full SQL migration located at `supabase/migrations/001_initial_schema.sql` inside your Supabase SQL Editor or via Supabase CLI:
+Firestore Security Rules are defined in `firestore.rules` (validated against `eslint.config.js` and `tests/firestore.rules.test.ts`), covering 17 multi-tenant collections:
 
-- **Tenancy:** `organisations`, `profiles` (auto-bootstrapped on user signup via `handle_new_user()` trigger)
-- **Lead Pipeline:** `campaigns`, `leads`, `lead_sources`, `website_audits`, `ai_analyses`, `discovery_jobs`, `duplicate_decisions`
-- **AI Sales Pitches:** `sales_pitches`, `sales_pitch_versions`
-- **CRM:** `activities`, `followups`, `deals`, `proposals`, `audit_logs`
+- **Identity & Tenancy:** `users`, `profiles`, `organisations`, `memberships`
+- **Lead Pipeline & Discovery:** `campaigns`, `businesses`, `leads`, `research_jobs`, `research_evidence`, `ai_reports`, `duplicate_decisions`
+- **AI Sales Pitches:** `pitch_drafts`, `message_drafts`
+- **CRM & Pipeline:** `activities`, `follow_ups`, `deals`, `proposals`
 
-Every table enforces `ENABLE ROW LEVEL SECURITY` scoped strictly to `organisation_id = public.current_user_organisation_id()`—no permissive `USING (true)` policies exist.
+Every tenant-owned collection enforces verified authentication (`request.auth.token.email_verified == true`), strict `organisation_id` ownership/membership verification, immutable identity fields (`id`, `organisation_id`, `created_at`), and server-checked validation.
 
 ---
 
-## 3. Environment Variables
+## 3. Firebase Configuration & Environment Variables
 
-Copy `.env.example` to `.env.local` (or configure in Vercel Project Settings):
+Client configuration defaults to `firebase-applet-config.json` (using its provisioned `firestoreDatabaseId`) and can be overridden via `.env.local` or hosting environment variables:
 
 ```bash
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_ANON_KEY=
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=
+NEXT_PUBLIC_FIREBASE_APP_ID=
+NEXT_PUBLIC_FIREBASE_API_KEY=
+NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=
+NEXT_PUBLIC_FIREBASE_DATABASE_ID=
+NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=
+NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
 NEXT_PUBLIC_APP_URL=http://localhost:3000
-SUPABASE_SERVICE_ROLE_KEY=
+
 GEMINI_API_KEY=
 OVERPASS_API_URL=https://overpass-api.de/api/interpreter
 NOMINATIM_USER_AGENT=TechSpireAISalesHunter/1.0
 ```
 
-Never expose `SUPABASE_SERVICE_ROLE_KEY` or `GEMINI_API_KEY` in `NEXT_PUBLIC_*` variables.
+Never expose `GEMINI_API_KEY` in `NEXT_PUBLIC_*` variables.
+
+### Firebase Console Checklist
+1. Enable **Email/Password** and **Google** sign-in providers under **Firebase Console -> Authentication -> Sign-in method**.
+2. Add your local (`localhost`) and production hosting domains under **Authentication -> Settings -> Authorized domains** for Google Sign-In popups.
+3. Review and deploy `firestore.rules` to your Firestore database before sharing with external users.
 
 ---
 
@@ -68,16 +78,7 @@ Never expose `SUPABASE_SERVICE_ROLE_KEY` or `GEMINI_API_KEY` in `NEXT_PUBLIC_*` 
 ```bash
 npm install
 npm run lint    # TypeScript typecheck (tsc --noEmit)
-npm test        # Unit tests (tests/core.test.ts)
+npm test        # Unit & security rules invariant tests (tests/*.test.ts)
 npm run build   # Production Next.js build
 npm run dev     # Starts Next.js on http://0.0.0.0:3000
 ```
-
----
-
-## 6. Deployment (Vercel)
-
-1. Push repository to GitHub and import into Vercel (Next.js framework preset).
-2. Add all required environment variables in Vercel Project Settings.
-3. Run `supabase/migrations/001_initial_schema.sql` in your Supabase project.
-4. Configure Supabase Auth Redirect URLs (`https://<your-domain>/auth/callback` and `/reset-password`).

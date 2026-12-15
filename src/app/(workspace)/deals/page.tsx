@@ -12,13 +12,15 @@ import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
 import { Select } from '@/components/ui/select';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Deal, Lead } from '@/types/domain';
 
 const DEAL_STAGES = ['Qualified', 'Meeting', 'Proposal', 'Negotiation', 'Won', 'Lost'] as const;
 
 export default function DealsPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
 
   const [deals, setDeals] = useState<Deal[]>([]);
@@ -34,15 +36,15 @@ export default function DealsPage() {
   const [proposalDealId, setProposalDealId] = useState('');
 
   const loadAll = useCallback(async () => {
-    if (!supabaseConfigured || !user) {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
       const [dRes, lRes] = await Promise.all([
-        fetch('/api/deals', { cache: 'no-store' }),
-        fetch('/api/leads', { cache: 'no-store' }),
+        apiFetch('/api/deals', { cache: 'no-store' }),
+        apiFetch('/api/leads', { cache: 'no-store' }),
       ]);
       if (dRes.ok) {
         const dd = await dRes.json();
@@ -59,16 +61,20 @@ export default function DealsPage() {
     } finally {
       setLoading(false);
     }
-  }, [supabaseConfigured, user, leadId, proposalDealId]);
+  }, [firebaseConfigured, user, leadId, proposalDealId]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
+
+  useOrgRealtime(['deals', 'proposals', 'leads'], () => {
+    void loadAll();
+  });
 
   const handleCreateDeal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadId) return;
-    const res = await fetch('/api/deals', {
+    const res = await apiFetch('/api/deals', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -80,26 +86,26 @@ export default function DealsPage() {
     });
     if (res.ok) {
       toast({ title: 'Deal created', variant: 'success' });
-      loadAll();
+      void loadAll();
     }
   };
 
   const handleStageChange = async (dealId: string, nextStage: string) => {
-    const res = await fetch(`/api/deals/${dealId}`, {
+    const res = await apiFetch(`/api/deals/${dealId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stage: nextStage }),
     });
     if (res.ok) {
       toast({ title: `Deal stage updated to ${nextStage}`, variant: 'success' });
-      loadAll();
+      void loadAll();
     }
   };
 
   const handleCreateProposal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!proposalDealId || !proposalTitle) return;
-    const res = await fetch('/api/proposals', {
+    const res = await apiFetch('/api/proposals', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

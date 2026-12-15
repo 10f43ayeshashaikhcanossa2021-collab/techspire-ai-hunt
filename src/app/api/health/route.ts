@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { isSupabaseServerConfigured } from '@/lib/supabase/server';
+import { isFirebaseServerConfigured } from '@/lib/firebase/server';
 import { isGeminiConfigured } from '@/lib/services/GeminiAnalysisService';
 
 export async function GET() {
@@ -7,7 +7,7 @@ export async function GET() {
     status: 'ok',
     service: 'TechSpire AI Sales Hunter',
     integrations: {
-      supabase: isSupabaseServerConfigured(),
+      firebase: isFirebaseServerConfigured(),
       gemini: isGeminiConfigured(),
       overpass: true,
       csv_import: true,

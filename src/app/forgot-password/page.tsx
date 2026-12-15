@@ -2,39 +2,35 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { AuthShell } from '@/components/layout/AuthShell';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { createClient, isSupabaseClientConfigured } from '@/lib/supabase/client';
+import { getFirebaseAuth, isFirebaseClientConfigured } from '@/lib/firebase/client';
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const configured = isSupabaseClientConfigured();
+  const configured = isFirebaseClientConfigured();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const supabase = createClient();
-    if (!supabase) return;
+    const auth = getFirebaseAuth();
+    if (!auth) return;
 
     setSubmitting(true);
     try {
-      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
-        email.trim(),
-        {
-          redirectTo: `${window.location.origin}/reset-password`,
-        }
-      );
-      if (resetErr) {
-        setError(resetErr.message);
-        return;
-      }
+      await sendPasswordResetEmail(auth, email.trim(), {
+        url: `${window.location.origin}/login`,
+      });
       setSent(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send recovery email.');
     } finally {
       setSubmitting(false);
     }

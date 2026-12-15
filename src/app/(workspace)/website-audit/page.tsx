@@ -9,24 +9,26 @@ import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Lead } from '@/types/domain';
 
 export default function WebsiteAuditPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
   const [runningId, setRunningId] = useState<string | null>(null);
 
   const loadLeads = useCallback(async () => {
-    if (!supabaseConfigured || !user) {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const res = await fetch('/api/leads', { cache: 'no-store' });
+      const res = await apiFetch('/api/leads', { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
         setLeads(data.leads || []);
@@ -34,16 +36,20 @@ export default function WebsiteAuditPage() {
     } finally {
       setLoading(false);
     }
-  }, [supabaseConfigured, user]);
+  }, [firebaseConfigured, user]);
 
   useEffect(() => {
-    loadLeads();
+    void loadLeads();
   }, [loadLeads]);
+
+  useOrgRealtime(['leads', 'research_evidence'], () => {
+    void loadLeads();
+  });
 
   const runAudit = async (leadId: string) => {
     setRunningId(leadId);
     try {
-      const res = await fetch(`/api/leads/${leadId}/research`, { method: 'POST' });
+      const res = await apiFetch(`/api/leads/${leadId}/research`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) {
         toast({ title: 'Audit failed', description: data.error, variant: 'error' });

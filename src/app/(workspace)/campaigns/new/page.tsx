@@ -18,6 +18,7 @@ import {
   TECHSPIRE_SERVICES,
 } from '@/lib/constants';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 
 export default function NewCampaignPage() {
   const router = useRouter();
@@ -60,7 +61,7 @@ export default function NewCampaignPage() {
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/campaigns', {
+      const res = await apiFetch('/api/campaigns', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

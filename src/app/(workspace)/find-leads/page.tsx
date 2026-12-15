@@ -15,7 +15,9 @@ import { Select } from '@/components/ui/select';
 import { Tabs } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Campaign } from '@/types/domain';
 import type { DiscoveryRunSummary } from '@/lib/services/DiscoveryService';
 
@@ -41,7 +43,7 @@ interface CsvPreviewState {
 function FindLeadsInner() {
   const searchParams = useSearchParams();
   const initialCampaignId = searchParams.get('campaign_id') || '';
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
 
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
@@ -65,8 +67,8 @@ function FindLeadsInner() {
   const [error, setError] = useState('');
 
   const loadCampaigns = useCallback(async () => {
-    if (!supabaseConfigured || !user) return;
-    const res = await fetch('/api/campaigns', { cache: 'no-store' });
+    if (!firebaseConfigured || !user || !user.emailVerified) return;
+    const res = await apiFetch('/api/campaigns', { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       const list = (data.campaigns || []) as Campaign[];
@@ -75,11 +77,15 @@ function FindLeadsInner() {
         setSelectedCampaignId(list[0].id);
       }
     }
-  }, [supabaseConfigured, user, selectedCampaignId]);
+  }, [firebaseConfigured, user, selectedCampaignId]);
 
   useEffect(() => {
-    loadCampaigns();
+    void loadCampaigns();
   }, [loadCampaigns]);
+
+  useOrgRealtime(['campaigns', 'research_jobs'], () => {
+    void loadCampaigns();
+  });
 
   const activeCampaign = campaigns.find((c) => c.id === selectedCampaignId) || null;
 
@@ -100,7 +106,7 @@ function FindLeadsInner() {
     setRunningOverpass(true);
 
     try {
-      const res = await fetch('/api/discovery/run', {
+      const res = await apiFetch('/api/discovery/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -140,7 +146,7 @@ function FindLeadsInner() {
     setError('');
     setRunningCsv(true);
     try {
-      const res = await fetch('/api/discovery/csv', {
+      const res = await apiFetch('/api/discovery/csv', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -170,7 +176,7 @@ function FindLeadsInner() {
     setSummary(null);
     setRunningCsv(true);
     try {
-      const res = await fetch('/api/discovery/csv', {
+      const res = await apiFetch('/api/discovery/csv', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

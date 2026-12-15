@@ -19,7 +19,9 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { Tabs } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Campaign } from '@/types/domain';
 
 interface CampaignRow extends Campaign {
@@ -27,7 +29,7 @@ interface CampaignRow extends Campaign {
 }
 
 export default function CampaignsPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
   const [campaigns, setCampaigns] = useState<CampaignRow[]>([]);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -36,13 +38,13 @@ export default function CampaignsPage() {
   const [deleting, setDeleting] = useState(false);
 
   const loadCampaigns = useCallback(async () => {
-    if (!supabaseConfigured || !user) {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
-      const res = await fetch(`/api/campaigns?status=${statusFilter}`, {
+      const res = await apiFetch(`/api/campaigns?status=${statusFilter}`, {
         cache: 'no-store',
       });
       if (res.ok) {
@@ -52,24 +54,28 @@ export default function CampaignsPage() {
     } finally {
       setLoading(false);
     }
-  }, [supabaseConfigured, user, statusFilter]);
+  }, [firebaseConfigured, user, statusFilter]);
 
   useEffect(() => {
-    loadCampaigns();
+    void loadCampaigns();
   }, [loadCampaigns]);
+
+  useOrgRealtime(['campaigns', 'leads'], () => {
+    void loadCampaigns();
+  });
 
   const toggleStatus = async (campaign: CampaignRow) => {
     const endpoint =
       campaign.status === 'active'
         ? `/api/campaigns/${campaign.id}/pause`
         : `/api/campaigns/${campaign.id}/start`;
-    const res = await fetch(endpoint, { method: 'POST' });
+    const res = await apiFetch(endpoint, { method: 'POST' });
     if (res.ok) {
       toast({
         title: campaign.status === 'active' ? 'Campaign paused' : 'Campaign activated',
         variant: 'success',
       });
-      loadCampaigns();
+      void loadCampaigns();
     }
   };
 
@@ -77,13 +83,13 @@ export default function CampaignsPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     try {
-      const res = await fetch(`/api/campaigns/${deleteTarget.id}`, {
+      const res = await apiFetch(`/api/campaigns/${deleteTarget.id}`, {
         method: 'DELETE',
       });
       if (res.ok) {
         toast({ title: 'Campaign deleted', variant: 'info' });
         setDeleteTarget(null);
-        loadCampaigns();
+        void loadCampaigns();
       }
     } finally {
       setDeleting(false);

@@ -1,5 +1,5 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { DiscoveryJob } from '@/types/domain';
+import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
+import type { Campaign, DiscoveryJob } from '@/types/domain';
 
 export interface BackgroundJobAdapter {
   createJob(params: {
@@ -20,13 +20,11 @@ export interface BackgroundJobAdapter {
 }
 
 /**
- * Supabase-backed job runner implementing an explicit state machine:
+ * Firestore-backed job runner implementing an explicit state machine:
  * pending -> running -> completed | failed | cancelled.
- * Designed as a replaceable adapter so an external queue (e.g. Inngest / QStash / BullMQ)
- * can drop in without altering callers or database schema.
  */
 export class JobRunnerService implements BackgroundJobAdapter {
-  constructor(private readonly supabase: SupabaseClient) {}
+  constructor(private readonly db: FirestoreRestClient) {}
 
   async createJob(params: {
     organisationId: string;
@@ -35,47 +33,33 @@ export class JobRunnerService implements BackgroundJobAdapter {
     queryParams: Record<string, unknown>;
     createdBy: string;
   }): Promise<DiscoveryJob> {
-    const { data, error } = await this.supabase
-      .from('discovery_jobs')
-      .insert({
-        organisation_id: params.organisationId,
-        campaign_id: params.campaignId,
-        provider: params.provider,
-        query_params: params.queryParams,
-        status: 'pending',
-        attempt_count: 0,
-        max_attempts: 3,
-        created_by: params.createdBy,
-      })
-      .select('*')
-      .single();
-
-    if (error || !data) {
-      throw new Error(error?.message || 'Failed to create discovery job.');
-    }
-
-    return data as DiscoveryJob;
+    return this.db.createDoc<DiscoveryJob>('research_jobs', {
+      organisation_id: params.organisationId,
+      campaign_id: params.campaignId,
+      provider: params.provider,
+      query_params: params.queryParams,
+      status: 'pending',
+      attempt_count: 0,
+      max_attempts: 3,
+      last_error: null,
+      next_retry_at: null,
+      results_count: 0,
+      saved_count: 0,
+      duplicate_count: 0,
+      created_by: params.createdBy,
+    });
   }
 
   async markRunning(organisationId: string, jobId: string): Promise<void> {
-    const { data: current } = await this.supabase
-      .from('discovery_jobs')
-      .select('attempt_count')
-      .eq('id', jobId)
-      .eq('organisation_id', organisationId)
-      .maybeSingle();
+    const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
+    if (!current || current.organisation_id !== organisationId) return;
+    const nextAttempt = (current.attempt_count || 0) + 1;
 
-    const nextAttempt = ((current?.attempt_count as number) || 0) + 1;
-
-    await this.supabase
-      .from('discovery_jobs')
-      .update({
-        status: 'running',
-        attempt_count: nextAttempt,
-        last_error: null,
-      })
-      .eq('id', jobId)
-      .eq('organisation_id', organisationId);
+    await this.db.patchDoc('research_jobs', jobId, {
+      status: 'running',
+      attempt_count: nextAttempt,
+      last_error: null,
+    });
   }
 
   async markCompleted(
@@ -83,54 +67,44 @@ export class JobRunnerService implements BackgroundJobAdapter {
     jobId: string,
     metrics: { resultsCount: number; savedCount: number; duplicateCount: number }
   ): Promise<void> {
-    await this.supabase
-      .from('discovery_jobs')
-      .update({
-        status: 'completed',
-        results_count: metrics.resultsCount,
-        saved_count: metrics.savedCount,
-        duplicate_count: metrics.duplicateCount,
-      })
-      .eq('id', jobId)
-      .eq('organisation_id', organisationId);
+    const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
+    if (!current || current.organisation_id !== organisationId) return;
+
+    await this.db.patchDoc('research_jobs', jobId, {
+      status: 'completed',
+      results_count: metrics.resultsCount,
+      saved_count: metrics.savedCount,
+      duplicate_count: metrics.duplicateCount,
+    });
   }
 
   async markFailed(organisationId: string, jobId: string, errorMsg: string): Promise<void> {
-    const { data: current } = await this.supabase
-      .from('discovery_jobs')
-      .select('attempt_count, max_attempts')
-      .eq('id', jobId)
-      .eq('organisation_id', organisationId)
-      .maybeSingle();
+    const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
+    if (!current || current.organisation_id !== organisationId) return;
 
-    const attempts = (current?.attempt_count as number) || 1;
-    const maxAttempts = (current?.max_attempts as number) || 3;
+    const attempts = current.attempt_count || 1;
+    const maxAttempts = current.max_attempts || 3;
     const backoffSeconds = Math.pow(2, attempts) * 15;
     const nextRetryAt =
       attempts < maxAttempts
         ? new Date(Date.now() + backoffSeconds * 1000).toISOString()
         : null;
 
-    await this.supabase
-      .from('discovery_jobs')
-      .update({
-        status: 'failed',
-        last_error: errorMsg.slice(0, 1000),
-        next_retry_at: nextRetryAt,
-      })
-      .eq('id', jobId)
-      .eq('organisation_id', organisationId);
+    await this.db.patchDoc('research_jobs', jobId, {
+      status: 'failed',
+      last_error: errorMsg.slice(0, 1000),
+      next_retry_at: nextRetryAt,
+    });
   }
 
   async cancelJob(organisationId: string, jobId: string): Promise<void> {
-    await this.supabase
-      .from('discovery_jobs')
-      .update({
-        status: 'cancelled',
-      })
-      .eq('id', jobId)
-      .eq('organisation_id', organisationId)
-      .in('status', ['pending', 'running']);
+    const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
+    if (!current || current.organisation_id !== organisationId) return;
+    if (!['pending', 'running'].includes(current.status)) return;
+
+    await this.db.patchDoc('research_jobs', jobId, {
+      status: 'cancelled',
+    });
   }
 
   async isJobCancelledOrCampaignPaused(
@@ -138,23 +112,21 @@ export class JobRunnerService implements BackgroundJobAdapter {
     jobId: string,
     campaignId: string
   ): Promise<boolean> {
-    const [{ data: job }, { data: campaign }] = await Promise.all([
-      this.supabase
-        .from('discovery_jobs')
-        .select('status')
-        .eq('id', jobId)
-        .eq('organisation_id', organisationId)
-        .maybeSingle(),
-      this.supabase
-        .from('campaigns')
-        .select('status')
-        .eq('id', campaignId)
-        .eq('organisation_id', organisationId)
-        .maybeSingle(),
+    const [job, campaign] = await Promise.all([
+      this.db.getDoc<DiscoveryJob>('research_jobs', jobId),
+      this.db.getDoc<Campaign>('campaigns', campaignId),
     ]);
 
-    if (job?.status === 'cancelled') return true;
-    if (campaign?.status === 'paused' || campaign?.status === 'archived') return true;
+    if (job && job.organisation_id === organisationId && job.status === 'cancelled') {
+      return true;
+    }
+    if (
+      campaign &&
+      campaign.organisation_id === organisationId &&
+      (campaign.status === 'paused' || campaign.status === 'archived')
+    ) {
+      return true;
+    }
     return false;
   }
 }

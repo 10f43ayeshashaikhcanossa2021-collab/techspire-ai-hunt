@@ -3,15 +3,15 @@ import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { JobRunnerService } from '@/lib/services/JobRunnerService';
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ jobId: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { jobId } = await context.params;
   try {
-    const runner = new JobRunnerService(authRes.auth.supabase);
+    const runner = new JobRunnerService(authRes.auth.db);
     await runner.cancelJob(authRes.auth.organisationId, jobId);
     return NextResponse.json({ cancelled: true });
   } catch (err) {

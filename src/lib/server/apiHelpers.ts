@@ -1,12 +1,14 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { getServerAuthContext, type ServerAuthContext } from '@/lib/supabase/server';
+import { getServerAuthContext, type ServerAuthContext } from '@/lib/firebase/server';
 
-export async function requireApiAuth(): Promise<
+export async function requireApiAuth(
+  request: Request
+): Promise<
   | { ok: true; auth: ServerAuthContext }
   | { ok: false; response: NextResponse }
 > {
-  const res = await getServerAuthContext();
+  const res = await getServerAuthContext(request);
   if (!res.ok) {
     return {
       ok: false,

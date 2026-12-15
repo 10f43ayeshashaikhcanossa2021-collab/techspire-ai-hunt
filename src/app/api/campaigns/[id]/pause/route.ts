@@ -1,43 +1,53 @@
 import { NextResponse } from 'next/server';
 import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { JobRunnerService } from '@/lib/services/JobRunnerService';
+import type { Campaign, DiscoveryJob } from '@/types/domain';
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ id: string }> }
 ) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const { id } = await context.params;
-  const { supabase, organisationId, user } = authRes.auth;
+  const { db, organisationId, user } = authRes.auth;
 
-  const { data: campaign, error } = await supabase
-    .from('campaigns')
-    .update({ status: 'paused' })
-    .eq('id', id)
-    .eq('organisation_id', organisationId)
-    .select('*')
-    .maybeSingle();
+  try {
+    const existing = await db.getDoc<Campaign>('campaigns', id);
+    if (!existing || existing.organisation_id !== organisationId) {
+      return apiError('Campaign not found.', 404);
+    }
 
-  if (error || !campaign) {
-    return apiError(error?.message || 'Campaign not found.', error ? 500 : 404);
+    const campaign = await db.patchDoc<Campaign>('campaigns', id, {
+      status: 'paused',
+    });
+
+    const jobs = await db.listByOrg<DiscoveryJob>('research_jobs', organisationId, {
+      where: { campaign_id: id },
+    });
+    const runner = new JobRunnerService(db);
+    for (const job of jobs) {
+      if (job.status === 'pending' || job.status === 'running') {
+        await runner.cancelJob(organisationId, job.id);
+      }
+    }
+
+    await db.createDoc(
+      'activities',
+      {
+        organisation_id: organisationId,
+        campaign_id: id,
+        lead_id: null,
+        activity_type: 'campaign_paused',
+        description: `Paused campaign "${campaign.name}".`,
+        actor_id: user.id,
+      },
+      { hasUpdatedAt: false }
+    );
+
+    return NextResponse.json({ campaign });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to pause campaign.', 500);
   }
-
-  // Cancel any pending/running discovery jobs for this campaign cleanly
-  await supabase
-    .from('discovery_jobs')
-    .update({ status: 'cancelled' })
-    .eq('campaign_id', id)
-    .eq('organisation_id', organisationId)
-    .in('status', ['pending', 'running']);
-
-  await supabase.from('activities').insert({
-    organisation_id: organisationId,
-    campaign_id: id,
-    activity_type: 'campaign_paused',
-    description: `Paused campaign "${campaign.name}".`,
-    actor_id: user.id,
-  });
-
-  return NextResponse.json({ campaign });
 }

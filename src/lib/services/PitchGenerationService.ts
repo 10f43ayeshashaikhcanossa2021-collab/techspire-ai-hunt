@@ -1,6 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 import { isGeminiConfigured } from '@/lib/services/GeminiAnalysisService';
 import type {
   AiAnalysis,
@@ -8,6 +8,7 @@ import type {
   Lead,
   PitchStyle,
   SalesPitch,
+  SalesPitchVersion,
   WebsiteAudit,
 } from '@/types/domain';
 
@@ -30,8 +31,12 @@ const generatedPitchesResponseSchema = z.object({
     .min(1),
 });
 
+interface WebsiteAuditEvidenceDoc extends WebsiteAudit {
+  evidence_kind: string;
+}
+
 export class PitchGenerationService {
-  constructor(private readonly supabase: SupabaseClient) {}
+  constructor(private readonly db: FirestoreRestClient) {}
 
   async generatePitchesForLead(params: {
     organisationId: string;
@@ -50,51 +55,29 @@ export class PitchGenerationService {
         ? params.styles
         : ['short', 'professional', 'friendly'];
 
-    const { data: leadData, error: leadErr } = await this.supabase
-      .from('leads')
-      .select('*')
-      .eq('id', params.leadId)
-      .eq('organisation_id', params.organisationId)
-      .maybeSingle();
-
-    if (leadErr || !leadData) {
+    const lead = await this.db.getDoc<Lead>('leads', params.leadId);
+    if (!lead || lead.organisation_id !== params.organisationId) {
       throw new Error('Lead not found in your organisation.');
     }
-    const lead = leadData as Lead;
 
-    const [{ data: campaignData }, { data: auditData }, { data: analysisData }] =
-      await Promise.all([
-        this.supabase
-          .from('campaigns')
-          .select('*')
-          .eq('id', lead.campaign_id)
-          .eq('organisation_id', params.organisationId)
-          .maybeSingle(),
-        this.supabase
-          .from('website_audits')
-          .select('*')
-          .eq('lead_id', lead.id)
-          .eq('organisation_id', params.organisationId)
-          .order('audited_at', { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        this.supabase
-          .from('ai_analyses')
-          .select('*')
-          .eq('lead_id', lead.id)
-          .eq('organisation_id', params.organisationId)
-          .order('created_at', { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-      ]);
+    const [campaign, evidenceDocs, analyses] = await Promise.all([
+      this.db.getDoc<Campaign>('campaigns', lead.campaign_id),
+      this.db.listByOrg<WebsiteAuditEvidenceDoc>('research_evidence', params.organisationId, {
+        where: { lead_id: lead.id, evidence_kind: 'website_audit' },
+        orderBy: { field: 'audited_at', direction: 'desc' },
+      }),
+      this.db.listByOrg<AiAnalysis>('ai_reports', params.organisationId, {
+        where: { lead_id: lead.id },
+        orderBy: { field: 'created_at', direction: 'desc' },
+      }),
+    ]);
 
-    if (!campaignData) {
+    if (!campaign || campaign.organisation_id !== params.organisationId) {
       throw new Error('Parent campaign for this lead was not found.');
     }
 
-    const campaign = campaignData as Campaign;
-    const audit = (auditData as WebsiteAudit | null) ?? null;
-    const analysis = (analysisData as AiAnalysis | null) ?? null;
+    const audit = evidenceDocs[0] ?? null;
+    const analysis = analyses[0] ?? null;
 
     const evidenceContext = {
       business_name: lead.business_name,
@@ -202,80 +185,96 @@ ${JSON.stringify(evidenceContext, null, 2)}
     const savedPitches: SalesPitch[] = [];
 
     for (const item of validated.data.pitches) {
-      const { data: pitchRow, error: upsertErr } = await this.supabase
-        .from('sales_pitches')
-        .upsert(
-          {
-            organisation_id: params.organisationId,
-            lead_id: lead.id,
-            campaign_id: campaign.id,
+      const pitchId = `${lead.id}_${item.style}`;
+      const existingPitch = await this.db.getDoc<SalesPitch>('pitch_drafts', pitchId);
+
+      const pitchRow = existingPitch
+        ? await this.db.patchDoc<SalesPitch>('pitch_drafts', pitchId, {
             analysis_id: analysis?.id || null,
-            style: item.style,
-            subject_line: item.subject_line,
-            pitch_text: item.pitch_text,
-            introduction: item.introduction,
-            observation: item.observation,
-            recommended_service: item.recommended_service,
-            value_proposition: item.value_proposition,
-            call_to_action: item.call_to_action,
+            subject_line: item.subject_line.slice(0, 200),
+            pitch_text: item.pitch_text.slice(0, 4000),
+            introduction: item.introduction.slice(0, 600),
+            observation: item.observation.slice(0, 800),
+            recommended_service: item.recommended_service.slice(0, 200),
+            value_proposition: item.value_proposition.slice(0, 800),
+            call_to_action: item.call_to_action.slice(0, 500),
             approved_by_founder: false,
-            created_by: params.actorId,
-          },
-          { onConflict: 'lead_id,style' }
-        )
-        .select('*')
-        .single();
+          })
+        : await this.db.createDoc<SalesPitch>(
+            'pitch_drafts',
+            {
+              organisation_id: params.organisationId,
+              lead_id: lead.id,
+              campaign_id: campaign.id,
+              analysis_id: analysis?.id || null,
+              style: item.style,
+              subject_line: item.subject_line.slice(0, 200),
+              pitch_text: item.pitch_text.slice(0, 4000),
+              introduction: item.introduction.slice(0, 600),
+              observation: item.observation.slice(0, 800),
+              recommended_service: item.recommended_service.slice(0, 200),
+              value_proposition: item.value_proposition.slice(0, 800),
+              call_to_action: item.call_to_action.slice(0, 500),
+              approved_by_founder: false,
+              copied_count: 0,
+              last_copied_at: null,
+              created_by: params.actorId,
+            },
+            { id: pitchId }
+          );
 
-      if (upsertErr || !pitchRow) {
-        throw new Error(upsertErr?.message || 'Failed to save generated sales pitch.');
-      }
+      const existingVersions = await this.db.listByOrg<SalesPitchVersion>(
+        'message_drafts',
+        params.organisationId,
+        {
+          where: { pitch_id: pitchRow.id },
+          orderBy: { field: 'version_number', direction: 'desc' },
+        }
+      );
 
-      const { data: existingVersions } = await this.supabase
-        .from('sales_pitch_versions')
-        .select('version_number')
-        .eq('pitch_id', pitchRow.id)
-        .order('version_number', { ascending: false })
-        .limit(1);
+      const nextVersion = (existingVersions[0]?.version_number || 0) + 1;
 
-      const nextVersion =
-        ((existingVersions?.[0]?.version_number as number) || 0) + 1;
+      await this.db.createDoc(
+        'message_drafts',
+        {
+          organisation_id: params.organisationId,
+          pitch_id: pitchRow.id,
+          lead_id: lead.id,
+          version_number: nextVersion,
+          style: item.style,
+          subject_line: item.subject_line.slice(0, 200),
+          pitch_text: item.pitch_text.slice(0, 4000),
+          change_note:
+            nextVersion === 1
+              ? 'Initial Gemini AI draft'
+              : 'Regenerated via Gemini AI',
+          created_by: params.actorId,
+        },
+        { hasUpdatedAt: false }
+      );
 
-      await this.supabase.from('sales_pitch_versions').insert({
-        organisation_id: params.organisationId,
-        pitch_id: pitchRow.id,
-        lead_id: lead.id,
-        version_number: nextVersion,
-        style: item.style,
-        pitch_text: item.pitch_text,
-        change_note:
-          nextVersion === 1
-            ? 'Initial Gemini AI draft'
-            : 'Regenerated via Gemini AI',
-        created_by: params.actorId,
-      });
-
-      savedPitches.push(pitchRow as SalesPitch);
+      savedPitches.push(pitchRow);
     }
 
     if (['New', 'Researched', 'Qualified'].includes(lead.pipeline_stage)) {
-      await this.supabase
-        .from('leads')
-        .update({
-          pipeline_stage: 'Pitch Ready',
-          last_activity_at: new Date().toISOString(),
-        })
-        .eq('id', lead.id)
-        .eq('organisation_id', params.organisationId);
+      await this.db.patchDoc('leads', lead.id, {
+        pipeline_stage: 'Pitch Ready',
+        last_activity_at: new Date().toISOString(),
+      });
     }
 
-    await this.supabase.from('activities').insert({
-      organisation_id: params.organisationId,
-      campaign_id: campaign.id,
-      lead_id: lead.id,
-      activity_type: 'pitch_generated',
-      description: `Generated ${savedPitches.length} personalised sales pitch style(s) for "${lead.business_name}".`,
-      actor_id: params.actorId,
-    });
+    await this.db.createDoc(
+      'activities',
+      {
+        organisation_id: params.organisationId,
+        campaign_id: campaign.id,
+        lead_id: lead.id,
+        activity_type: 'pitch_generated',
+        description: `Generated ${savedPitches.length} personalised sales pitch style(s) for "${lead.business_name}".`,
+        actor_id: params.actorId,
+      },
+      { hasUpdatedAt: false }
+    );
 
     return savedPitches;
   }
@@ -290,86 +289,88 @@ ${JSON.stringify(evidenceContext, null, 2)}
     changeNote?: string;
     recordCopy?: boolean;
   }): Promise<SalesPitch> {
-    const { data: existing, error } = await this.supabase
-      .from('sales_pitches')
-      .select('*')
-      .eq('id', params.pitchId)
-      .eq('organisation_id', params.organisationId)
-      .maybeSingle();
-
-    if (error || !existing) {
+    const existing = await this.db.getDoc<SalesPitch>('pitch_drafts', params.pitchId);
+    if (!existing || existing.organisation_id !== params.organisationId) {
       throw new Error('Sales pitch not found.');
     }
 
     const updates: Record<string, unknown> = {
-      pitch_text: params.pitchText,
+      pitch_text: params.pitchText.slice(0, 4000),
     };
     if (params.subjectLine !== undefined) {
-      updates.subject_line = params.subjectLine;
+      updates.subject_line = params.subjectLine.slice(0, 200);
     }
     if (params.approvedByFounder !== undefined) {
       updates.approved_by_founder = params.approvedByFounder;
     }
     if (params.recordCopy) {
-      updates.copied_count = ((existing.copied_count as number) || 0) + 1;
+      updates.copied_count = (existing.copied_count || 0) + 1;
       updates.last_copied_at = new Date().toISOString();
     }
 
-    const { data: updated, error: updErr } = await this.supabase
-      .from('sales_pitches')
-      .update(updates)
-      .eq('id', params.pitchId)
-      .eq('organisation_id', params.organisationId)
-      .select('*')
-      .single();
-
-    if (updErr || !updated) {
-      throw new Error(updErr?.message || 'Failed to update pitch.');
-    }
+    const updated = await this.db.patchDoc<SalesPitch>(
+      'pitch_drafts',
+      params.pitchId,
+      updates
+    );
 
     if (!params.recordCopy && params.pitchText !== existing.pitch_text) {
-      const { data: latestVer } = await this.supabase
-        .from('sales_pitch_versions')
-        .select('version_number')
-        .eq('pitch_id', params.pitchId)
-        .order('version_number', { ascending: false })
-        .limit(1);
+      const latestVer = await this.db.listByOrg<SalesPitchVersion>(
+        'message_drafts',
+        params.organisationId,
+        {
+          where: { pitch_id: params.pitchId },
+          orderBy: { field: 'version_number', direction: 'desc' },
+        }
+      );
 
-      const nextVersion =
-        ((latestVer?.[0]?.version_number as number) || 0) + 1;
+      const nextVersion = (latestVer[0]?.version_number || 0) + 1;
 
-      await this.supabase.from('sales_pitch_versions').insert({
-        organisation_id: params.organisationId,
-        pitch_id: params.pitchId,
-        lead_id: existing.lead_id,
-        version_number: nextVersion,
-        style: existing.style,
-        pitch_text: params.pitchText,
-        change_note: params.changeNote || 'Founder manual edit',
-        created_by: params.actorId,
-      });
+      await this.db.createDoc(
+        'message_drafts',
+        {
+          organisation_id: params.organisationId,
+          pitch_id: params.pitchId,
+          lead_id: existing.lead_id,
+          version_number: nextVersion,
+          style: existing.style,
+          subject_line: (updates.subject_line as string | undefined) ?? existing.subject_line ?? null,
+          pitch_text: params.pitchText.slice(0, 4000),
+          change_note: (params.changeNote || 'Founder manual edit').slice(0, 300),
+          created_by: params.actorId,
+        },
+        { hasUpdatedAt: false }
+      );
 
-      await this.supabase.from('activities').insert({
-        organisation_id: params.organisationId,
-        campaign_id: existing.campaign_id,
-        lead_id: existing.lead_id,
-        activity_type: 'pitch_edited',
-        description: `Saved edited ${existing.style} sales pitch (v${nextVersion}).`,
-        actor_id: params.actorId,
-      });
+      await this.db.createDoc(
+        'activities',
+        {
+          organisation_id: params.organisationId,
+          campaign_id: existing.campaign_id,
+          lead_id: existing.lead_id,
+          activity_type: 'pitch_edited',
+          description: `Saved edited ${existing.style} sales pitch (v${nextVersion}).`,
+          actor_id: params.actorId,
+        },
+        { hasUpdatedAt: false }
+      );
     }
 
     if (params.recordCopy) {
-      await this.supabase.from('activities').insert({
-        organisation_id: params.organisationId,
-        campaign_id: existing.campaign_id,
-        lead_id: existing.lead_id,
-        activity_type: 'pitch_copied',
-        description: `Copied ${existing.style} sales pitch to clipboard for manual contact.`,
-        actor_id: params.actorId,
-      });
+      await this.db.createDoc(
+        'activities',
+        {
+          organisation_id: params.organisationId,
+          campaign_id: existing.campaign_id,
+          lead_id: existing.lead_id,
+          activity_type: 'pitch_copied',
+          description: `Copied ${existing.style} sales pitch to clipboard for manual contact.`,
+          actor_id: params.actorId,
+        },
+        { hasUpdatedAt: false }
+      );
     }
 
-    return updated as SalesPitch;
+    return updated;
   }
 }

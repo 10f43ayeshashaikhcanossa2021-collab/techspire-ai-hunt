@@ -2,78 +2,82 @@ import { NextResponse } from 'next/server';
 import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { PitchGenerationService } from '@/lib/services/PitchGenerationService';
 import { pitchGenerateSchema } from '@/lib/validation/schemas';
+import type { Lead, SalesPitch, SalesPitchVersion } from '@/types/domain';
 
 export async function GET(request: Request) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
-  const { supabase, organisationId } = authRes.auth;
+  const { db, organisationId } = authRes.auth;
   const { searchParams } = new URL(request.url);
   const leadId = searchParams.get('lead_id');
 
-  let query = supabase
-    .from('sales_pitches')
-    .select('*')
-    .eq('organisation_id', organisationId)
-    .order('updated_at', { ascending: false });
+  try {
+    const pitches = await db.listByOrg<SalesPitch>('pitch_drafts', organisationId, {
+      where: leadId ? { lead_id: leadId } : undefined,
+      orderBy: { field: 'updated_at', direction: 'desc' },
+    });
 
-  if (leadId) query = query.eq('lead_id', leadId);
+    if (pitches.length === 0) {
+      return NextResponse.json({ pitches: [] });
+    }
 
-  const { data: pitches, error } = await query;
-  if (error) return apiError(error.message, 500);
+    const pitchIdSet = new Set(pitches.map((p) => p.id));
+    const leadIdSet = new Set(pitches.map((p) => p.lead_id));
 
-  const pitchIds = (pitches || []).map((p) => p.id as string);
-  const leadIds = Array.from(new Set((pitches || []).map((p) => p.lead_id as string)));
+    const [versions, leads] = await Promise.all([
+      db.listByOrg<SalesPitchVersion>('message_drafts', organisationId, {
+        orderBy: { field: 'version_number', direction: 'desc' },
+      }),
+      db.listByOrg<Lead>('leads', organisationId),
+    ]);
 
-  const [{ data: versions }, { data: leads }] = await Promise.all([
-    pitchIds.length > 0
-      ? supabase
-          .from('sales_pitch_versions')
-          .select('*')
-          .eq('organisation_id', organisationId)
-          .in('pitch_id', pitchIds)
-          .order('version_number', { ascending: false })
-      : Promise.resolve({ data: [] }),
-    leadIds.length > 0
-      ? supabase
-          .from('leads')
-          .select('id, business_name, category, city, website_url, public_phone, public_email')
-          .eq('organisation_id', organisationId)
-          .in('id', leadIds)
-      : Promise.resolve({ data: [] }),
-  ]);
+    const versionsByPitch = new Map<string, SalesPitchVersion[]>();
+    for (const v of versions) {
+      if (!pitchIdSet.has(v.pitch_id)) continue;
+      const list = versionsByPitch.get(v.pitch_id) || [];
+      list.push(v);
+      versionsByPitch.set(v.pitch_id, list);
+    }
 
-  const versionsByPitch = new Map<string, unknown[]>();
-  for (const v of versions || []) {
-    const pid = v.pitch_id as string;
-    const list = versionsByPitch.get(pid) || [];
-    list.push(v);
-    versionsByPitch.set(pid, list);
+    const leadMap = new Map<
+      string,
+      Pick<Lead, 'id' | 'business_name' | 'category' | 'city' | 'website_url' | 'public_phone' | 'public_email'>
+    >();
+    for (const l of leads) {
+      if (!leadIdSet.has(l.id)) continue;
+      leadMap.set(l.id, {
+        id: l.id,
+        business_name: l.business_name,
+        category: l.category,
+        city: l.city,
+        website_url: l.website_url,
+        public_phone: l.public_phone,
+        public_email: l.public_email,
+      });
+    }
+
+    const enriched = pitches.map((p) => ({
+      ...p,
+      versions: versionsByPitch.get(p.id) || [],
+      lead: leadMap.get(p.lead_id) || null,
+    }));
+
+    return NextResponse.json({ pitches: enriched });
+  } catch (err) {
+    return apiError(err instanceof Error ? err.message : 'Failed to load pitches.', 500);
   }
-
-  const leadMap = new Map<string, unknown>();
-  for (const l of leads || []) {
-    leadMap.set(l.id as string, l);
-  }
-
-  const enriched = (pitches || []).map((p) => ({
-    ...p,
-    versions: versionsByPitch.get(p.id as string) || [],
-    lead: leadMap.get(p.lead_id as string) || null,
-  }));
-
-  return NextResponse.json({ pitches: enriched });
 }
 
 export async function POST(request: Request) {
-  const authRes = await requireApiAuth();
+  const authRes = await requireApiAuth(request);
   if (!authRes.ok) return authRes.response;
 
   const bodyRes = await parseJsonBody(request, pitchGenerateSchema);
   if (!bodyRes.ok) return bodyRes.response;
 
   try {
-    const service = new PitchGenerationService(authRes.auth.supabase);
+    const service = new PitchGenerationService(authRes.auth.db);
     const pitches = await service.generatePitchesForLead({
       organisationId: authRes.auth.organisationId,
       leadId: bodyRes.data.lead_id,

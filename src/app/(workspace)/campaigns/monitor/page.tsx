@@ -10,26 +10,28 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useAuth } from '@/hooks/useAuth';
+import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
+import { apiFetch } from '@/lib/firebase/apiFetch';
 import type { Campaign, DiscoveryJob } from '@/types/domain';
 
 export default function CampaignMonitorPage() {
-  const { supabaseConfigured, user } = useAuth();
+  const { firebaseConfigured, user } = useAuth();
   const { toast } = useToast();
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [jobs, setJobs] = useState<DiscoveryJob[]>([]);
   const [loading, setLoading] = useState(true);
 
   const loadMonitor = useCallback(async () => {
-    if (!supabaseConfigured || !user) {
+    if (!firebaseConfigured || !user || !user.emailVerified) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
       const [cRes, jRes] = await Promise.all([
-        fetch('/api/campaigns', { cache: 'no-store' }),
-        fetch('/api/discovery/jobs', { cache: 'no-store' }),
+        apiFetch('/api/campaigns', { cache: 'no-store' }),
+        apiFetch('/api/discovery/jobs', { cache: 'no-store' }),
       ]);
       if (cRes.ok) {
         const cData = await cRes.json();
@@ -42,28 +44,32 @@ export default function CampaignMonitorPage() {
     } finally {
       setLoading(false);
     }
-  }, [supabaseConfigured, user]);
+  }, [firebaseConfigured, user]);
 
   useEffect(() => {
-    loadMonitor();
+    void loadMonitor();
   }, [loadMonitor]);
 
+  useOrgRealtime(['campaigns', 'research_jobs'], () => {
+    void loadMonitor();
+  });
+
   const cancelJob = async (jobId: string) => {
-    const res = await fetch(`/api/discovery/jobs/${jobId}/cancel`, {
+    const res = await apiFetch(`/api/discovery/jobs/${jobId}/cancel`, {
       method: 'POST',
     });
     if (res.ok) {
       toast({ title: 'Discovery job cancelled', variant: 'info' });
-      loadMonitor();
+      void loadMonitor();
     }
   };
 
   const toggleCampaign = async (c: Campaign) => {
     const action = c.status === 'active' ? 'pause' : 'start';
-    const res = await fetch(`/api/campaigns/${c.id}/${action}`, { method: 'POST' });
+    const res = await apiFetch(`/api/campaigns/${c.id}/${action}`, { method: 'POST' });
     if (res.ok) {
       toast({ title: `Campaign ${action}ed`, variant: 'success' });
-      loadMonitor();
+      void loadMonitor();
     }
   };
 
