@@ -15,7 +15,7 @@ import { PIPELINE_STAGES } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { DuplicateDecision, Lead } from '@/types/domain';
 
 export default function AllLeadsPage() {
@@ -28,19 +28,27 @@ export default function AllLeadsPage() {
 
   const loadAll = useCallback(async () => {
     if (!firebaseConfigured || !user || !user.emailVerified) return;
-    const [lRes, dRes] = await Promise.all([
-      apiFetch(`/api/leads?stage=${encodeURIComponent(stageFilter)}`, { cache: 'no-store' }),
-      apiFetch('/api/leads/duplicates', { cache: 'no-store' }),
-    ]);
-    if (lRes.ok) {
-      const lData = await lRes.json();
-      setLeads(lData.leads || []);
+    try {
+      const [lRes, dRes] = await Promise.all([
+        apiFetch(`/api/leads?stage=${encodeURIComponent(stageFilter)}`, { cache: 'no-store' }),
+        apiFetch('/api/leads/duplicates', { cache: 'no-store' }),
+      ]);
+      const [{ data: lData, errorMessage: lErr }, { data: dData }] = await Promise.all([
+        readApiJson<{ leads?: Lead[] }>(lRes),
+        readApiJson<{ decisions?: DuplicateDecision[] }>(dRes),
+      ]);
+      if (lRes.ok) {
+        setLeads(lData?.leads || []);
+      } else if (lErr) {
+        toast({ title: 'Failed to load leads', description: lErr, variant: 'error' });
+      }
+      if (dRes.ok) {
+        setDecisions(dData?.decisions || []);
+      }
+    } catch (err) {
+      toast({ title: 'Failed to load leads', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
-    if (dRes.ok) {
-      const dData = await dRes.json();
-      setDecisions(dData.decisions || []);
-    }
-  }, [firebaseConfigured, user, stageFilter]);
+  }, [firebaseConfigured, user, stageFilter, toast]);
 
   useEffect(() => {
     void loadAll();
@@ -51,20 +59,24 @@ export default function AllLeadsPage() {
   });
 
   const handleUndo = async (decisionId: string) => {
-    const res = await apiFetch(`/api/leads/duplicates/${decisionId}/undo`, {
-      method: 'POST',
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast({ title: 'Undo failed', description: data.error, variant: 'error' });
-      return;
+    try {
+      const res = await apiFetch(`/api/leads/duplicates/${decisionId}/undo`, {
+        method: 'POST',
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (!res.ok) {
+        toast({ title: 'Undo failed', description: errorMessage || undefined, variant: 'error' });
+        return;
+      }
+      toast({
+        title: 'Merge undone',
+        description: 'Restored record as a separate lead.',
+        variant: 'success',
+      });
+      loadAll();
+    } catch (err) {
+      toast({ title: 'Undo failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
-    toast({
-      title: 'Merge undone',
-      description: 'Restored record as a separate lead.',
-      variant: 'success',
-    });
-    loadAll();
   };
 
   return (

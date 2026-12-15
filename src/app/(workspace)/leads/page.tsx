@@ -14,7 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Campaign, Lead } from '@/types/domain';
 
 export default function SavedLeadsPage() {
@@ -42,18 +42,24 @@ export default function SavedLeadsPage() {
         apiFetch(`/api/leads?${qs.toString()}`, { cache: 'no-store' }),
         apiFetch('/api/campaigns', { cache: 'no-store' }),
       ]);
+      const [{ data: lData, errorMessage: lErr }, { data: cData }] = await Promise.all([
+        readApiJson<{ leads?: Lead[] }>(lRes),
+        readApiJson<{ campaigns?: Campaign[] }>(cRes),
+      ]);
       if (lRes.ok) {
-        const lData = await lRes.json();
-        setLeads(lData.leads || []);
+        setLeads(lData?.leads || []);
+      } else if (lErr) {
+        toast({ title: 'Failed to load leads', description: lErr, variant: 'error' });
       }
       if (cRes.ok) {
-        const cData = await cRes.json();
-        setCampaigns(cData.campaigns || []);
+        setCampaigns(cData?.campaigns || []);
       }
+    } catch (err) {
+      toast({ title: 'Failed to load leads', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, campaignId, search]);
+  }, [firebaseConfigured, user, campaignId, search, toast]);
 
   useEffect(() => {
     void loadData();
@@ -67,9 +73,9 @@ export default function SavedLeadsPage() {
     setBusyId(leadId);
     try {
       const res = await apiFetch(`/api/leads/${leadId}/${action}`, { method: 'POST' });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'Action failed', description: data.error, variant: 'error' });
+        toast({ title: 'Action failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({
@@ -77,6 +83,8 @@ export default function SavedLeadsPage() {
         variant: 'success',
       });
       loadData();
+    } catch (err) {
+      toast({ title: 'Action failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setBusyId(null);
     }

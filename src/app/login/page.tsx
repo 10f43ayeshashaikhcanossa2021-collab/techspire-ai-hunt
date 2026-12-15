@@ -32,6 +32,9 @@ function formatFirebaseAuthError(err: unknown): string {
   if (code === 'auth/popup-closed-by-user') {
     return 'Google sign-in popup was closed before completing.';
   }
+  if (code === 'auth/popup-blocked') {
+    return 'Google sign-in popup was blocked by your browser. Allow popups for this site and try again.';
+  }
   return err instanceof Error ? err.message : 'Authentication failed.';
 }
 

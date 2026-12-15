@@ -35,7 +35,7 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Activity, Campaign, DiscoveryJob, Lead } from '@/types/domain';
 
 export default function CampaignDetailPage() {
@@ -94,18 +94,27 @@ export default function CampaignDetailPage() {
     setLoading(true);
     try {
       const res = await apiFetch(`/api/campaigns/${params.id}`, { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        setCampaign(data.campaign);
+      const { data, errorMessage } = await readApiJson<{
+        campaign?: Campaign;
+        leads?: Lead[];
+        jobs?: DiscoveryJob[];
+        activities?: Activity[];
+      }>(res);
+      if (res.ok && data) {
+        setCampaign(data.campaign || null);
         if (data.campaign) populateEditForm(data.campaign);
         setLeads(data.leads || []);
         setJobs(data.jobs || []);
         setActivities(data.activities || []);
+      } else if (errorMessage) {
+        toast({ title: 'Failed to load campaign', description: errorMessage, variant: 'error' });
       }
+    } catch (err) {
+      toast({ title: 'Failed to load campaign', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, params.id]);
+  }, [firebaseConfigured, user, params.id, toast]);
 
   useEffect(() => {
     void loadData();
@@ -184,14 +193,16 @@ export default function CampaignDetailPage() {
           min_score_filter: editMinScore ? Number(editMinScore) : null,
         }),
       });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'Update failed', description: data.error, variant: 'error' });
+        toast({ title: 'Update failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({ title: 'Campaign updated', variant: 'success' });
       setEditing(false);
       void loadData();
+    } catch (err) {
+      toast({ title: 'Update failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setSaving(false);
     }
@@ -205,31 +216,35 @@ export default function CampaignDetailPage() {
       const res = await apiFetch(`/api/campaigns/${campaign.id}/run-pipeline`, {
         method: 'POST',
       });
-      const data = await res.json();
+      const { data, errorMessage } = await readApiJson<{
+        cancelled?: boolean;
+        processed_count?: number;
+        remaining_count?: number;
+      }>(res);
       if (!res.ok) {
         toast({
           title: 'Pipeline notice',
-          description: data.error || 'Failed to complete pipeline.',
+          description: errorMessage || 'Failed to complete pipeline.',
           variant: 'error',
         });
-      } else if (data.cancelled) {
+      } else if (data?.cancelled) {
         toast({
           title: 'Pipeline Cancelled',
-          description: `Processed ${data.processed_count} lead(s) before cancellation.`,
+          description: `Processed ${data.processed_count || 0} lead(s) before cancellation.`,
           variant: 'info',
         });
         void loadData();
-      } else if (data.remaining_count > 0) {
+      } else if ((data?.remaining_count || 0) > 0) {
         toast({
           title: 'Batch Completed (More Queued)',
-          description: `Processed ${data.processed_count} lead(s). ${data.remaining_count} remaining lead(s) queued in Campaign Monitor.`,
+          description: `Processed ${data?.processed_count || 0} lead(s). ${data?.remaining_count} remaining lead(s) queued in Campaign Monitor.`,
           variant: 'info',
         });
         void loadData();
       } else {
         toast({
           title: 'Pipeline Completed',
-          description: `Processed ${data.processed_count} lead(s) through research, scoring, and pitch drafting.`,
+          description: `Processed ${data?.processed_count || 0} lead(s) through research, scoring, and pitch drafting.`,
           variant: 'success',
         });
         void loadData();

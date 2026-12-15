@@ -27,7 +27,7 @@ import { PITCH_STYLES } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Lead, PitchStyle, SalesPitch } from '@/types/domain';
 
 function SalesPitchesInner() {
@@ -61,18 +61,22 @@ function SalesPitchesInner() {
     setLoading(true);
     try {
       const lRes = await apiFetch('/api/leads', { cache: 'no-store' });
+      const { data: lData, errorMessage } = await readApiJson<{ leads?: Lead[] }>(lRes);
       if (lRes.ok) {
-        const lData = await lRes.json();
-        const lList = (lData.leads || []) as Lead[];
+        const lList = lData?.leads || [];
         setLeads(lList);
         if (!selectedLeadId && lList[0]) {
           setSelectedLeadId(lList[0].id);
         }
+      } else if (errorMessage) {
+        toast({ title: 'Failed to load leads', description: errorMessage, variant: 'error' });
       }
+    } catch (err) {
+      toast({ title: 'Failed to load leads', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, selectedLeadId]);
+  }, [firebaseConfigured, user, selectedLeadId, toast]);
 
   useEffect(() => {
     void loadLeadsAndPitches();
@@ -80,12 +84,16 @@ function SalesPitchesInner() {
 
   const loadPitchesForLead = useCallback(async () => {
     if (!selectedLeadId || !firebaseConfigured || !user || !user.emailVerified) return;
-    const res = await apiFetch(`/api/pitches?lead_id=${selectedLeadId}`, {
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setPitches(data.pitches || []);
+    try {
+      const res = await apiFetch(`/api/pitches?lead_id=${selectedLeadId}`, {
+        cache: 'no-store',
+      });
+      const { data } = await readApiJson<{ pitches?: SalesPitch[] }>(res);
+      if (res.ok) {
+        setPitches(data?.pitches || []);
+      }
+    } catch {
+      // handled gracefully
     }
   }, [selectedLeadId, firebaseConfigured, user]);
 
@@ -138,9 +146,9 @@ function SalesPitchesInner() {
           styles,
         }),
       });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'Pitch generation failed', description: data.error, variant: 'error' });
+        toast({ title: 'Pitch generation failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({
@@ -150,6 +158,8 @@ function SalesPitchesInner() {
       });
       setIsDirty(false);
       await loadPitchesForLead();
+    } catch (err) {
+      toast({ title: 'Pitch generation failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setGenerating(false);
     }
@@ -170,14 +180,16 @@ function SalesPitchesInner() {
           change_note: changeNote || 'Founder edit',
         }),
       });
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        toast({ title: 'Failed to save pitch', description: data.error, variant: 'error' });
+        toast({ title: 'Failed to save pitch', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       setIsDirty(false);
       toast({ title: 'Pitch version saved', variant: 'success' });
       await loadPitchesForLead();
+    } catch (err) {
+      toast({ title: 'Failed to save pitch', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setSaving(false);
     }
@@ -212,9 +224,9 @@ function SalesPitchesInner() {
       }),
     });
 
+    const { errorMessage } = await readApiJson(res);
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Copied locally, but failed to log copy count', description: data.error, variant: 'error' });
+      toast({ title: 'Copied locally, but failed to log copy count', description: errorMessage || undefined, variant: 'error' });
       return;
     }
 

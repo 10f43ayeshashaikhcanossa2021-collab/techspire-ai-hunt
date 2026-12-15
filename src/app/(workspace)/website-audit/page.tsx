@@ -11,7 +11,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Lead } from '@/types/domain';
 
 export default function WebsiteAuditPage() {
@@ -29,14 +29,18 @@ export default function WebsiteAuditPage() {
     setLoading(true);
     try {
       const res = await apiFetch('/api/leads', { cache: 'no-store' });
+      const { data, errorMessage } = await readApiJson<{ leads?: Lead[] }>(res);
       if (res.ok) {
-        const data = await res.json();
-        setLeads(data.leads || []);
+        setLeads(data?.leads || []);
+      } else if (errorMessage) {
+        toast({ title: 'Failed to load leads', description: errorMessage, variant: 'error' });
       }
+    } catch (err) {
+      toast({ title: 'Failed to load leads', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user]);
+  }, [firebaseConfigured, user, toast]);
 
   useEffect(() => {
     void loadLeads();
@@ -50,13 +54,15 @@ export default function WebsiteAuditPage() {
     setRunningId(leadId);
     try {
       const res = await apiFetch(`/api/leads/${leadId}/research`, { method: 'POST' });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'Audit failed', description: data.error, variant: 'error' });
+        toast({ title: 'Audit failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({ title: 'Website audit completed', variant: 'success' });
       loadLeads();
+    } catch (err) {
+      toast({ title: 'Audit failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setRunningId(null);
     }

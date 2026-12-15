@@ -15,7 +15,7 @@ import { PIPELINE_STAGES } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Lead, PipelineStage } from '@/types/domain';
 
 function CrmInner() {
@@ -36,14 +36,18 @@ function CrmInner() {
     setLoading(true);
     try {
       const res = await apiFetch('/api/leads', { cache: 'no-store' });
+      const { data, errorMessage } = await readApiJson<{ leads?: Lead[] }>(res);
       if (res.ok) {
-        const data = await res.json();
-        setLeads(data.leads || []);
+        setLeads(data?.leads || []);
+      } else if (errorMessage) {
+        toast({ title: 'Failed to load pipeline', description: errorMessage, variant: 'error' });
       }
+    } catch (err) {
+      toast({ title: 'Failed to load pipeline', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user]);
+  }, [firebaseConfigured, user, toast]);
 
   useEffect(() => {
     void loadLeads();
@@ -54,17 +58,21 @@ function CrmInner() {
   });
 
   const updateStage = async (leadId: string, nextStage: PipelineStage) => {
-    const res = await apiFetch(`/api/leads/${leadId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pipeline_stage: nextStage }),
-    });
-    if (res.ok) {
-      toast({ title: `Moved lead to ${nextStage}`, variant: 'success' });
-      loadLeads();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Stage update failed', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch(`/api/leads/${leadId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pipeline_stage: nextStage }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: `Moved lead to ${nextStage}`, variant: 'success' });
+        loadLeads();
+      } else {
+        toast({ title: 'Stage update failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Stage update failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 

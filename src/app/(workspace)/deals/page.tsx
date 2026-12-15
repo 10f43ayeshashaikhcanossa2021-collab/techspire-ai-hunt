@@ -14,7 +14,7 @@ import { Select } from '@/components/ui/select';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Deal, Lead } from '@/types/domain';
 
 const DEAL_STAGES = ['Qualified', 'Meeting', 'Proposal', 'Negotiation', 'Won', 'Lost'] as const;
@@ -46,22 +46,28 @@ export default function DealsPage() {
         apiFetch('/api/deals', { cache: 'no-store' }),
         apiFetch('/api/leads', { cache: 'no-store' }),
       ]);
+      const [{ data: dd, errorMessage: dErr }, { data: ld }] = await Promise.all([
+        readApiJson<{ deals?: Deal[] }>(dRes),
+        readApiJson<{ leads?: Lead[] }>(lRes),
+      ]);
       if (dRes.ok) {
-        const dd = await dRes.json();
-        const dList = (dd.deals || []) as Deal[];
+        const dList = dd?.deals || [];
         setDeals(dList);
         if (!proposalDealId && dList[0]) setProposalDealId(dList[0].id);
+      } else if (dErr) {
+        toast({ title: 'Failed to load deals', description: dErr, variant: 'error' });
       }
       if (lRes.ok) {
-        const ld = await lRes.json();
-        const lList = (ld.leads || []) as Lead[];
+        const lList = ld?.leads || [];
         setLeads(lList);
         if (!leadId && lList[0]) setLeadId(lList[0].id);
       }
+    } catch (err) {
+      toast({ title: 'Failed to load deals', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, leadId, proposalDealId]);
+  }, [firebaseConfigured, user, leadId, proposalDealId, toast]);
 
   useEffect(() => {
     void loadAll();
@@ -74,72 +80,88 @@ export default function DealsPage() {
   const handleCreateDeal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadId) return;
-    const res = await apiFetch('/api/deals', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lead_id: leadId,
-        stage,
-        value: Number(value) || 0,
-        expected_close_date: expectedClose || null,
-      }),
-    });
-    if (res.ok) {
-      toast({ title: 'Deal created', variant: 'success' });
-      void loadAll();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Failed to create deal', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch('/api/deals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lead_id: leadId,
+          stage,
+          value: Number(value) || 0,
+          expected_close_date: expectedClose || null,
+        }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Deal created', variant: 'success' });
+        void loadAll();
+      } else {
+        toast({ title: 'Failed to create deal', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Failed to create deal', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
   const handleStageChange = async (dealId: string, nextStage: string) => {
-    const res = await apiFetch(`/api/deals/${dealId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ stage: nextStage }),
-    });
-    if (res.ok) {
-      toast({ title: `Deal stage updated to ${nextStage}`, variant: 'success' });
-      void loadAll();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Stage update failed', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch(`/api/deals/${dealId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stage: nextStage }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: `Deal stage updated to ${nextStage}`, variant: 'success' });
+        void loadAll();
+      } else {
+        toast({ title: 'Stage update failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Stage update failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
   const handleDeleteDeal = async (dealId: string) => {
-    const res = await apiFetch(`/api/deals/${dealId}`, { method: 'DELETE' });
-    if (res.ok) {
-      toast({ title: 'Deal deleted', variant: 'info' });
-      void loadAll();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Delete failed', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch(`/api/deals/${dealId}`, { method: 'DELETE' });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Deal deleted', variant: 'info' });
+        void loadAll();
+      } else {
+        toast({ title: 'Delete failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Delete failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
   const handleCreateProposal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!proposalDealId || !proposalTitle) return;
-    const res = await apiFetch('/api/proposals', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        deal_id: proposalDealId,
-        title: proposalTitle,
-        amount: Number(proposalAmount) || 0,
-        status: 'sent',
-      }),
-    });
-    if (res.ok) {
-      toast({ title: 'Proposal logged', variant: 'success' });
-      setProposalTitle('');
-      setProposalAmount('');
-      loadAll();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Failed to log proposal', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch('/api/proposals', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deal_id: proposalDealId,
+          title: proposalTitle,
+          amount: Number(proposalAmount) || 0,
+          status: 'sent',
+        }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Proposal logged', variant: 'success' });
+        setProposalTitle('');
+        setProposalAmount('');
+        loadAll();
+      } else {
+        toast({ title: 'Failed to log proposal', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Failed to log proposal', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 

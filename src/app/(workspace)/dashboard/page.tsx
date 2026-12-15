@@ -25,7 +25,8 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
+import { useToast } from '@/hooks/useToast';
 import type { DashboardMetrics } from '@/types/domain';
 
 const EMPTY_METRICS: DashboardMetrics = {
@@ -53,8 +54,10 @@ const EMPTY_METRICS: DashboardMetrics = {
 
 export default function DashboardPage() {
   const { firebaseConfigured, user } = useAuth();
+  const { toast } = useToast();
   const [metrics, setMetrics] = useState<DashboardMetrics>(EMPTY_METRICS);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadMetrics = useCallback(async () => {
     if (!firebaseConfigured || !user || !user.emailVerified) {
@@ -64,14 +67,21 @@ export default function DashboardPage() {
 
     try {
       const res = await apiFetch('/api/dashboard/stats', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.metrics) setMetrics(data.metrics);
+      const { data, errorMessage } = await readApiJson<{ metrics?: DashboardMetrics }>(res);
+      if (!res.ok) {
+        setLoadError(errorMessage || 'Failed to load dashboard statistics.');
+        return;
       }
+      setLoadError(null);
+      if (data?.metrics) setMetrics(data.metrics);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach dashboard API.';
+      setLoadError(msg);
+      toast({ title: 'Dashboard load error', description: msg, variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user]);
+  }, [firebaseConfigured, user, toast]);
 
   useEffect(() => {
     void loadMetrics();
@@ -129,6 +139,11 @@ export default function DashboardPage() {
       />
 
       {/* Official Tracker KPI Cards */}
+      {loadError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700">
+          {loadError}
+        </div>
+      )}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3.5">
         {kpiCards.map((card) => {
           const Icon = card.icon;

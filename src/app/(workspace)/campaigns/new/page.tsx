@@ -18,7 +18,7 @@ import {
   TECHSPIRE_SERVICES,
 } from '@/lib/constants';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 
 export default function NewCampaignPage() {
   const router = useRouter();
@@ -83,9 +83,11 @@ export default function NewCampaignPage() {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'Failed to create campaign.');
+      const { data, errorMessage } = await readApiJson<{ campaign?: { id: string; name: string } }>(res);
+      if (!res.ok || !data?.campaign) {
+        const msg = errorMessage || 'Failed to create campaign.';
+        setError(msg);
+        toast({ title: 'Campaign creation failed', description: msg, variant: 'error' });
         return;
       }
 
@@ -95,6 +97,10 @@ export default function NewCampaignPage() {
         variant: 'success',
       });
       router.push(`/find-leads?campaign_id=${data.campaign.id}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error while creating campaign.';
+      setError(msg);
+      toast({ title: 'Campaign creation failed', description: msg, variant: 'error' });
     } finally {
       setSubmitting(false);
     }

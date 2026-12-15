@@ -17,7 +17,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Campaign } from '@/types/domain';
 import type { DiscoveryRunSummary } from '@/lib/services/DiscoveryService';
 
@@ -68,14 +68,20 @@ function FindLeadsInner() {
 
   const loadCampaigns = useCallback(async () => {
     if (!firebaseConfigured || !user || !user.emailVerified) return;
-    const res = await apiFetch('/api/campaigns', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      const list = (data.campaigns || []) as Campaign[];
-      setCampaigns(list);
-      if (!selectedCampaignId && list.length > 0) {
-        setSelectedCampaignId(list[0].id);
+    try {
+      const res = await apiFetch('/api/campaigns', { cache: 'no-store' });
+      const { data, errorMessage } = await readApiJson<{ campaigns?: Campaign[] }>(res);
+      if (res.ok) {
+        const list = data?.campaigns || [];
+        setCampaigns(list);
+        if (!selectedCampaignId && list.length > 0) {
+          setSelectedCampaignId(list[0].id);
+        }
+      } else if (errorMessage) {
+        setError(errorMessage);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load campaigns.');
     }
   }, [firebaseConfigured, user, selectedCampaignId]);
 
@@ -117,9 +123,9 @@ function FindLeadsInner() {
           max_records_override: Number(maxRecordsOverride) || 25,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'OpenStreetMap discovery failed.');
+      const { data, errorMessage } = await readApiJson<{ summary?: DiscoveryRunSummary }>(res);
+      if (!res.ok || !data?.summary) {
+        setError(errorMessage || 'OpenStreetMap discovery failed.');
         return;
       }
       setSummary(data.summary);
@@ -128,6 +134,8 @@ function FindLeadsInner() {
         description: `Saved ${data.summary.savedCount} new lead(s) to campaign.`,
         variant: 'success',
       });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'OpenStreetMap discovery failed.');
     } finally {
       setRunningOverpass(false);
     }
@@ -156,15 +164,17 @@ function FindLeadsInner() {
           preview_only: true,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'CSV preview failed.');
+      const { data, errorMessage } = await readApiJson<{ preview?: CsvPreviewState }>(res);
+      if (!res.ok || !data?.preview) {
+        setError(errorMessage || 'CSV preview failed.');
         return;
       }
       setCsvPreview(data.preview);
       if (Object.keys(columnMapping).length === 0) {
         setColumnMapping(data.preview.suggestedMapping || {});
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'CSV preview failed.');
     } finally {
       setRunningCsv(false);
     }
@@ -186,9 +196,9 @@ function FindLeadsInner() {
           preview_only: false,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.error || 'CSV import failed.');
+      const { data, errorMessage } = await readApiJson<{ summary?: DiscoveryRunSummary }>(res);
+      if (!res.ok || !data?.summary) {
+        setError(errorMessage || 'CSV import failed.');
         return;
       }
       setSummary(data.summary);
@@ -197,6 +207,8 @@ function FindLeadsInner() {
         description: `Saved ${data.summary.savedCount} lead(s).`,
         variant: 'success',
       });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'CSV import failed.');
     } finally {
       setRunningCsv(false);
     }

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { campaignCreateSchema } from '@/lib/validation/schemas';
 import type { Campaign, Lead } from '@/types/domain';
 
@@ -36,7 +36,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ campaigns: enriched });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load campaigns.', 500);
+    return handleApiError('GET /api/campaigns', err, 'Failed to load campaigns.');
   }
 }
 
@@ -71,6 +71,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ campaign }, { status: 201 });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to create campaign.', 500);
+    return handleApiError('POST /api/campaigns', err, 'Failed to create campaign.');
   }
 }

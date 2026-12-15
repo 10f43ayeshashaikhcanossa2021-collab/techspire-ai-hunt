@@ -3,7 +3,6 @@
 import { useEffect, useRef } from 'react';
 import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { getFirebaseDb } from '@/lib/firebase/client';
-import { handleFirestoreError, OperationType } from '@/lib/firebase/errors';
 import { useAuth } from '@/hooks/useAuth';
 
 export function useOrgRealtime(
@@ -45,7 +44,10 @@ export function useOrgRealtime(
           onChangeRef.current();
         },
         (error) => {
-          handleFirestoreError(error, OperationType.LIST, name, user);
+          console.warn(
+            `[realtime] Subscription warning on "${name}":`,
+            error instanceof Error ? error.message : String(error)
+          );
         }
       );
     });

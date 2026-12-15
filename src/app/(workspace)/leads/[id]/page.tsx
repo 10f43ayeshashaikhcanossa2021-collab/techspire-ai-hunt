@@ -29,7 +29,7 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Activity, Lead, ManualActivityType } from '@/types/domain';
 
 export default function LeadDetailsPage() {
@@ -69,9 +69,9 @@ export default function LeadDetailsPage() {
     setLoading(true);
     try {
       const res = await apiFetch(`/api/leads/${params.id}`, { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        const l = data.lead as Lead;
+      const { data, errorMessage } = await readApiJson<{ lead?: Lead; activities?: Activity[] }>(res);
+      if (res.ok && data?.lead) {
+        const l = data.lead;
         setLead(l);
         setActivities(data.activities || []);
         setPipelineStage(l.pipeline_stage);
@@ -79,11 +79,15 @@ export default function LeadDetailsPage() {
         setServiceInterest(l.service_interest || '');
         setDealValue(l.deal_value != null ? String(l.deal_value) : '');
         setLostReason(l.lost_reason || '');
+      } else if (errorMessage) {
+        toast({ title: 'Failed to load lead', description: errorMessage, variant: 'error' });
       }
+    } catch (err) {
+      toast({ title: 'Failed to load lead', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, params.id]);
+  }, [firebaseConfigured, user, params.id, toast]);
 
   useEffect(() => {
     void loadLead();
@@ -100,13 +104,15 @@ export default function LeadDetailsPage() {
     setRunningAudit(true);
     try {
       const res = await apiFetch(`/api/leads/${params.id}/research`, { method: 'POST' });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'Audit error', description: data.error, variant: 'error' });
+        toast({ title: 'Audit error', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({ title: 'Website audit completed', variant: 'success' });
       void loadLead();
+    } catch (err) {
+      toast({ title: 'Audit error', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setRunningAudit(false);
     }
@@ -116,13 +122,15 @@ export default function LeadDetailsPage() {
     setRunningAi(true);
     try {
       const res = await apiFetch(`/api/leads/${params.id}/analyse`, { method: 'POST' });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'AI analysis error', description: data.error, variant: 'error' });
+        toast({ title: 'AI analysis error', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({ title: 'Gemini AI research complete', variant: 'success' });
       loadLead();
+    } catch (err) {
+      toast({ title: 'AI analysis error', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setRunningAi(false);
     }
@@ -139,9 +147,9 @@ export default function LeadDetailsPage() {
           styles: ['short', 'professional', 'friendly'],
         }),
       });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'Pitch generation failed', description: data.error, variant: 'error' });
+        toast({ title: 'Pitch generation failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({
@@ -150,6 +158,8 @@ export default function LeadDetailsPage() {
         variant: 'success',
       });
       loadLead();
+    } catch (err) {
+      toast({ title: 'Pitch generation failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setGeneratingPitches(false);
     }
@@ -170,13 +180,15 @@ export default function LeadDetailsPage() {
           lost_reason: lostReason,
         }),
       });
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        toast({ title: 'CRM update failed', description: data.error, variant: 'error' });
+        toast({ title: 'CRM update failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({ title: 'CRM details updated', variant: 'success' });
       loadLead();
+    } catch (err) {
+      toast({ title: 'CRM update failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setSavingCrm(false);
     }
@@ -197,14 +209,16 @@ export default function LeadDetailsPage() {
           next_stage: selectedOpt?.defaultStage,
         }),
       });
-      const data = await res.json();
+      const { errorMessage } = await readApiJson(res);
       if (!res.ok) {
-        toast({ title: 'Failed to log activity', description: data.error, variant: 'error' });
+        toast({ title: 'Failed to log activity', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({ title: 'Manual activity recorded', variant: 'success' });
       setManualActivityNotes('');
       loadLead();
+    } catch (err) {
+      toast({ title: 'Failed to log activity', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setSavingActivity(false);
     }
@@ -213,24 +227,28 @@ export default function LeadDetailsPage() {
   const handleScheduleFollowup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!followupDue) return;
-    const res = await apiFetch('/api/followups', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lead_id: params.id,
-        due_at: new Date(followupDue).toISOString(),
-        notes: followupNotes,
-      }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Failed to schedule follow-up', description: data.error, variant: 'error' });
-      return;
+    try {
+      const res = await apiFetch('/api/followups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lead_id: params.id,
+          due_at: new Date(followupDue).toISOString(),
+          notes: followupNotes,
+        }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (!res.ok) {
+        toast({ title: 'Failed to schedule follow-up', description: errorMessage || undefined, variant: 'error' });
+        return;
+      }
+      toast({ title: 'Follow-up scheduled', variant: 'success' });
+      setFollowupDue('');
+      setFollowupNotes('');
+      loadLead();
+    } catch (err) {
+      toast({ title: 'Failed to schedule follow-up', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
-    toast({ title: 'Follow-up scheduled', variant: 'success' });
-    setFollowupDue('');
-    setFollowupNotes('');
-    loadLead();
   };
 
   if (loading) return <Card className="h-64 animate-pulse bg-slate-100" />;

@@ -23,6 +23,11 @@ let cachedApp: FirebaseApp | null = null;
 let cachedDb: Firestore | null = null;
 let cachedAuth: Auth | null = null;
 
+const inFlightWorkspaceSync = new Map<
+  string,
+  Promise<{ profile: Profile | null; organisation: Organisation | null }>
+>();
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -69,21 +74,37 @@ export async function testFirestoreConnection(): Promise<void> {
 }
 
 function toIso(val: unknown): string {
-  if (val && typeof val === 'object' && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+  if (
+    val &&
+    typeof val === 'object' &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   if (typeof val === 'string') return val;
   return new Date().toISOString();
 }
 
-export async function ensureUserWorkspace(
+async function runEnsureUserWorkspace(
   user: User,
   options?: { displayName?: string; organisationName?: string }
 ): Promise<{ profile: Profile | null; organisation: Organisation | null }> {
   const db = getFirebaseDb();
+  const auth = getFirebaseAuth();
   if (!db || !user.emailVerified) return { profile: null, organisation: null };
 
+  // Ensure auth state and ID token are propagated to Firestore before any reads/writes
+  if (auth) {
+    await auth.authStateReady();
+  }
+  await user.getIdToken();
+
   const orgId = `org_${user.uid}`;
+  const membershipId = `${orgId}_${user.uid}`;
+  const orgRef = doc(db, 'organisations', orgId);
+  const membershipRef = doc(db, 'memberships', membershipId);
+  const userRef = doc(db, 'users', user.uid);
   const profileRef = doc(db, 'profiles', user.uid);
   const nowIso = new Date().toISOString();
 
@@ -114,94 +135,134 @@ export async function ensureUserWorkspace(
     .trim()
     .slice(0, 120);
 
+  const safeOrgName =
+    fallbackOrgName.length >= 2 ? fallbackOrgName : 'TechSpire Workspace';
+
   const fallbackResult = {
     profile: {
       id: user.uid,
       organisation_id: orgId,
-      display_name: fallbackDisplayName,
+      display_name: fallbackDisplayName || 'Founder',
       role: 'owner' as const,
       created_at: nowIso,
       updated_at: nowIso,
     },
     organisation: {
       id: orgId,
-      name: fallbackOrgName.length >= 2 ? fallbackOrgName : 'TechSpire Workspace',
+      name: safeOrgName,
       created_at: nowIso,
     },
   };
 
-  try {
-    const existingProfileSnap = await getDoc(profileRef);
-    if (existingProfileSnap.exists()) {
-      const pData = existingProfileSnap.data();
-      const orgSnap = await getDoc(doc(db, 'organisations', pData.organisation_id as string));
-      const orgData = orgSnap.exists() ? orgSnap.data() : null;
+  const readExisting = async () => {
+    const [existingProfileSnap, existingOrgSnap] = await Promise.all([
+      getDoc(profileRef),
+      getDoc(orgRef),
+    ]);
+    if (!existingProfileSnap.exists()) return null;
+    const pData = existingProfileSnap.data();
+    const orgIdFromProfile = (pData.organisation_id as string) || orgId;
+    const resolvedOrgSnap =
+      orgIdFromProfile === orgId
+        ? existingOrgSnap
+        : await getDoc(doc(db, 'organisations', orgIdFromProfile));
+    const orgData = resolvedOrgSnap.exists() ? resolvedOrgSnap.data() : null;
 
-      return {
-        profile: {
-          id: pData.id as string,
-          organisation_id: pData.organisation_id as string,
-          display_name: pData.display_name as string,
-          role: pData.role as Profile['role'],
-          created_at: toIso(pData.created_at),
-          updated_at: toIso(pData.updated_at),
-        },
-        organisation: orgData
-          ? {
-              id: orgData.id as string,
-              name: orgData.name as string,
-              created_at: toIso(orgData.created_at),
-            }
-          : fallbackResult.organisation,
-      };
+    return {
+      profile: {
+        id: (pData.id as string) || user.uid,
+        organisation_id: orgIdFromProfile,
+        display_name: (pData.display_name as string) || fallbackDisplayName,
+        role: (pData.role as Profile['role']) || 'owner',
+        created_at: toIso(pData.created_at),
+        updated_at: toIso(pData.updated_at),
+      },
+      organisation: orgData
+        ? {
+            id: (orgData.id as string) || orgIdFromProfile,
+            name: (orgData.name as string) || safeOrgName,
+            created_at: toIso(orgData.created_at),
+          }
+        : fallbackResult.organisation,
+    };
+  };
+
+  try {
+    const [orgSnap, membershipSnap, userSnap, profileSnap] = await Promise.all([
+      getDoc(orgRef),
+      getDoc(membershipRef),
+      getDoc(userRef),
+      getDoc(profileRef),
+    ]);
+
+    if (
+      orgSnap.exists() &&
+      membershipSnap.exists() &&
+      userSnap.exists() &&
+      profileSnap.exists()
+    ) {
+      const existing = await readExisting();
+      if (existing) return existing;
     }
 
     const email = (user.email || `${user.uid}@users.local`).slice(0, 254);
-
     const batch = writeBatch(db);
-    const orgRef = doc(db, 'organisations', orgId);
-    const membershipRef = doc(db, 'memberships', `${orgId}_${user.uid}`);
-    const userRef = doc(db, 'users', user.uid);
+    let writeCount = 0;
 
-    batch.set(orgRef, {
-      id: orgId,
-      name: fallbackResult.organisation.name,
-      owner_id: user.uid,
-      created_at: serverTimestamp(),
-      updated_at: serverTimestamp(),
-    });
+    if (!orgSnap.exists()) {
+      batch.set(orgRef, {
+        id: orgId,
+        name: safeOrgName,
+        owner_id: user.uid,
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+      writeCount++;
+    }
 
-    batch.set(membershipRef, {
-      id: `${orgId}_${user.uid}`,
-      organisation_id: orgId,
-      user_id: user.uid,
-      role: 'owner',
-      status: 'active',
-      created_at: serverTimestamp(),
-      updated_at: serverTimestamp(),
-    });
+    if (!membershipSnap.exists()) {
+      batch.set(membershipRef, {
+        id: membershipId,
+        organisation_id: orgId,
+        user_id: user.uid,
+        role: 'owner',
+        status: 'active',
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+      writeCount++;
+    }
 
-    batch.set(userRef, {
-      uid: user.uid,
-      email,
-      display_name: fallbackDisplayName,
-      organisation_id: orgId,
-      role: 'owner',
-      created_at: serverTimestamp(),
-      updated_at: serverTimestamp(),
-    });
+    if (!userSnap.exists()) {
+      batch.set(userRef, {
+        uid: user.uid,
+        email,
+        display_name: fallbackDisplayName || 'Founder',
+        organisation_id: orgId,
+        role: 'owner',
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+      writeCount++;
+    }
 
-    batch.set(profileRef, {
-      id: user.uid,
-      uid: user.uid,
-      organisation_id: orgId,
-      display_name: fallbackDisplayName,
-      role: 'owner',
-      created_at: serverTimestamp(),
-      updated_at: serverTimestamp(),
-    });
+    if (!profileSnap.exists()) {
+      batch.set(profileRef, {
+        id: user.uid,
+        uid: user.uid,
+        organisation_id: orgId,
+        display_name: fallbackDisplayName || 'Founder',
+        role: 'owner',
+        created_at: serverTimestamp(),
+        updated_at: serverTimestamp(),
+      });
+      writeCount++;
+    }
 
-    await batch.commit();
+    if (writeCount > 0) {
+      await batch.commit();
+    }
+
     if (typeof window !== 'undefined') {
       try {
         window.localStorage.removeItem(`techspire_pending_org_name:${user.uid}`);
@@ -209,16 +270,40 @@ export async function ensureUserWorkspace(
         // ignore storage errors
       }
     }
-    return fallbackResult;
+
+    return (await readExisting()) || fallbackResult;
   } catch (error) {
     const code =
       typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code: unknown }).code)
         : '';
+
+    if (code === 'already-exists') {
+      const existing = await readExisting().catch(() => null);
+      if (existing) return existing;
+    }
+
     if (code === 'unavailable') {
       console.warn('ensureUserWorkspace offline notice:', error);
       return fallbackResult;
     }
+
     throw error;
   }
+}
+
+export async function ensureUserWorkspace(
+  user: User,
+  options?: { displayName?: string; organisationName?: string }
+): Promise<{ profile: Profile | null; organisation: Organisation | null }> {
+  const existingPromise = inFlightWorkspaceSync.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = runEnsureUserWorkspace(user, options).finally(() => {
+    inFlightWorkspaceSync.delete(user.uid);
+  });
+  inFlightWorkspaceSync.set(user.uid, promise);
+  return promise;
 }

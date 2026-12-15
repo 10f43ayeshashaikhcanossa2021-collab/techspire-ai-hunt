@@ -12,7 +12,7 @@ import { Tabs } from '@/components/ui/tabs';
 import { SCORE_DISCLAIMER } from '@/lib/constants';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Campaign, Lead } from '@/types/domain';
 
 export default function LeadScoringPage() {
@@ -33,13 +33,15 @@ export default function LeadScoringPage() {
         apiFetch('/api/leads', { cache: 'no-store' }),
         apiFetch('/api/campaigns', { cache: 'no-store' }),
       ]);
-      if (lRes.ok) {
-        const data = await lRes.json();
-        if (data?.leads) setLeads(data.leads);
+      const [{ data }, { data: cData }] = await Promise.all([
+        readApiJson<{ leads?: Lead[] }>(lRes),
+        readApiJson<{ campaigns?: Campaign[] }>(cRes),
+      ]);
+      if (lRes.ok && data?.leads) {
+        setLeads(data.leads);
       }
-      if (cRes.ok) {
-        const cData = await cRes.json();
-        if (cData?.campaigns) setCampaigns(cData.campaigns);
+      if (cRes.ok && cData?.campaigns) {
+        setCampaigns(cData.campaigns);
       }
     } finally {
       setLoading(false);

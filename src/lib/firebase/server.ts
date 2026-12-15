@@ -1,6 +1,6 @@
 import { verifyFirebaseIdToken } from '@/lib/firebase/admin';
 import { isFirebaseConfigured } from '@/lib/firebase/config';
-import { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
+import { FirestoreRestClient, type CommitWriteOp } from '@/lib/firebase/firestoreRest';
 import type { Profile, UserRole } from '@/types/domain';
 
 export function isFirebaseServerConfigured(): boolean {
@@ -55,7 +55,11 @@ export async function getServerAuthContext(
   let decoded;
   try {
     decoded = await verifyFirebaseIdToken(idToken);
-  } catch {
+  } catch (err) {
+    console.warn(
+      '[server-auth] ID token verification failed:',
+      err instanceof Error ? err.message : 'Invalid token'
+    );
     return {
       ok: false,
       status: 401,
@@ -78,83 +82,117 @@ export async function getServerAuthContext(
   }
 
   const db = new FirestoreRestClient(idToken);
-  let profile: Profile | null = null;
   const orgId = `org_${uid}`;
+  const membershipId = `${orgId}_${uid}`;
   const displayName = (decoded.name || email.split('@')[0] || 'Founder')
     .trim()
-    .slice(0, 120);
+    .slice(0, 120) || 'Founder';
+
+  let profile: Profile | null = null;
 
   try {
-    profile = await db.getDoc<Profile>('profiles', uid);
-    if (!profile) {
-      const orgName = `${displayName} Workspace`.slice(0, 120);
-
-      await db.batchCommit([
-        {
-          collection: 'organisations',
-          id: orgId,
-          mode: 'create',
-          hasCreatedAt: true,
-          hasUpdatedAt: true,
-          data: {
-            id: orgId,
-            name: orgName.length >= 2 ? orgName : 'TechSpire Workspace',
-            owner_id: uid,
-          },
-        },
-        {
-          collection: 'memberships',
-          id: `${orgId}_${uid}`,
-          mode: 'create',
-          hasCreatedAt: true,
-          hasUpdatedAt: true,
-          data: {
-            id: `${orgId}_${uid}`,
-            organisation_id: orgId,
-            user_id: uid,
-            role: 'owner',
-            status: 'active',
-          },
-        },
-        {
-          collection: 'users',
-          id: uid,
-          mode: 'create',
-          hasCreatedAt: true,
-          hasUpdatedAt: true,
-          data: {
-            uid,
-            email: email.slice(0, 254),
-            display_name: displayName,
-            organisation_id: orgId,
-            role: 'owner',
-          },
-        },
-        {
-          collection: 'profiles',
-          id: uid,
-          mode: 'create',
-          hasCreatedAt: true,
-          hasUpdatedAt: true,
-          data: {
-            id: uid,
-            uid,
-            organisation_id: orgId,
-            display_name: displayName,
-            role: 'owner',
-          },
-        },
+    const [existingOrg, existingMembership, existingUser, existingProfile] =
+      await Promise.all([
+        db.getDoc('organisations', orgId),
+        db.getDoc('memberships', membershipId),
+        db.getDoc('users', uid),
+        db.getDoc<Profile>('profiles', uid),
       ]);
 
+    const missingOps: CommitWriteOp[] = [];
+    const orgName = `${displayName} Workspace`.slice(0, 120);
+
+    if (!existingOrg) {
+      missingOps.push({
+        collection: 'organisations',
+        id: orgId,
+        mode: 'create',
+        hasCreatedAt: true,
+        hasUpdatedAt: true,
+        data: {
+          id: orgId,
+          name: orgName.length >= 2 ? orgName : 'TechSpire Workspace',
+          owner_id: uid,
+        },
+      });
+    }
+
+    if (!existingMembership) {
+      missingOps.push({
+        collection: 'memberships',
+        id: membershipId,
+        mode: 'create',
+        hasCreatedAt: true,
+        hasUpdatedAt: true,
+        data: {
+          id: membershipId,
+          organisation_id: orgId,
+          user_id: uid,
+          role: 'owner',
+          status: 'active',
+        },
+      });
+    }
+
+    if (!existingUser) {
+      missingOps.push({
+        collection: 'users',
+        id: uid,
+        mode: 'create',
+        hasCreatedAt: true,
+        hasUpdatedAt: true,
+        data: {
+          uid,
+          email: email.slice(0, 254),
+          display_name: displayName,
+          organisation_id: orgId,
+          role: 'owner',
+        },
+      });
+    }
+
+    if (!existingProfile) {
+      missingOps.push({
+        collection: 'profiles',
+        id: uid,
+        mode: 'create',
+        hasCreatedAt: true,
+        hasUpdatedAt: true,
+        data: {
+          id: uid,
+          uid,
+          organisation_id: orgId,
+          display_name: displayName,
+          role: 'owner',
+        },
+      });
+    }
+
+    if (missingOps.length > 0) {
+      try {
+        await db.batchCommit(missingOps);
+      } catch (commitErr) {
+        const status = (commitErr as { status?: number })?.status;
+        if (status !== 409) {
+          throw commitErr;
+        }
+      }
       profile = await db.getDoc<Profile>('profiles', uid);
+    } else {
+      profile = existingProfile;
     }
   } catch (err) {
+    const status = (err as { status?: number })?.status;
     const message =
       err instanceof Error ? err.message : 'Failed to access workspace in Cloud Firestore.';
+    console.error('[server-auth] Workspace check/bootstrap failed:', {
+      status: status || 500,
+      message,
+    });
     return {
       ok: false,
-      status: 500,
-      code: 'FIRESTORE_ERROR',
+      status: status === 403 ? 403 : 500,
+      code: status === 403 ? 'FIRESTORE_PERMISSION_DENIED' : 'FIRESTORE_ERROR',
       message,
     };
   }

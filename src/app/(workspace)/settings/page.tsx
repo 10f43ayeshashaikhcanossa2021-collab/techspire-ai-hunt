@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PageHeader } from '@/components/ui/page-header';
 import { getFirebaseAuth } from '@/lib/firebase/client';
+import { readApiJson } from '@/lib/firebase/apiFetch';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 
@@ -25,10 +26,11 @@ export default function SettingsPage() {
 
   useEffect(() => {
     fetch('/api/health', { cache: 'no-store' })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+      .then((res) => readApiJson<{ integrations?: HealthIntegrations }>(res))
+      .then(({ data }) => {
         if (data?.integrations) setIntegrations(data.integrations);
-      });
+      })
+      .catch(() => undefined);
   }, []);
 
   const handlePasswordReset = async () => {

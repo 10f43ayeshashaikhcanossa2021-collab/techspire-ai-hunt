@@ -12,7 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Campaign, DiscoveryJob } from '@/types/domain';
 
 export default function CampaignMonitorPage() {
@@ -34,18 +34,31 @@ export default function CampaignMonitorPage() {
         apiFetch('/api/campaigns', { cache: 'no-store' }),
         apiFetch('/api/discovery/jobs', { cache: 'no-store' }),
       ]);
+      const [{ data: cData, errorMessage: cErr }, { data: jData, errorMessage: jErr }] =
+        await Promise.all([
+          readApiJson<{ campaigns?: Campaign[] }>(cRes),
+          readApiJson<{ jobs?: DiscoveryJob[] }>(jRes),
+        ]);
       if (cRes.ok) {
-        const cData = await cRes.json();
-        setCampaigns(cData.campaigns || []);
+        setCampaigns(cData?.campaigns || []);
+      } else if (cErr) {
+        toast({ title: 'Failed to load campaigns', description: cErr, variant: 'error' });
       }
       if (jRes.ok) {
-        const jData = await jRes.json();
-        setJobs(jData.jobs || []);
+        setJobs(jData?.jobs || []);
+      } else if (jErr) {
+        toast({ title: 'Failed to load discovery jobs', description: jErr, variant: 'error' });
       }
+    } catch (err) {
+      toast({
+        title: 'Monitor load error',
+        description: err instanceof Error ? err.message : 'Network error.',
+        variant: 'error',
+      });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user]);
+  }, [firebaseConfigured, user, toast]);
 
   useEffect(() => {
     void loadMonitor();
@@ -56,24 +69,35 @@ export default function CampaignMonitorPage() {
   });
 
   const cancelJob = async (jobId: string) => {
-    const res = await apiFetch(`/api/discovery/jobs/${jobId}/cancel`, {
-      method: 'POST',
-    });
-    if (res.ok) {
-      toast({ title: 'Discovery job cancelled', variant: 'info' });
-      void loadMonitor();
+    try {
+      const res = await apiFetch(`/api/discovery/jobs/${jobId}/cancel`, {
+        method: 'POST',
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Discovery job cancelled', variant: 'info' });
+        void loadMonitor();
+      } else {
+        toast({ title: 'Cancel failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Cancel failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
   const toggleCampaign = async (c: Campaign) => {
     const action = c.status === 'active' ? 'pause' : 'start';
-    const res = await apiFetch(`/api/campaigns/${c.id}/${action}`, { method: 'POST' });
-    if (res.ok) {
-      toast({ title: `Campaign ${action}ed`, variant: 'success' });
-      void loadMonitor();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Campaign action failed', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch(`/api/campaigns/${c.id}/${action}`, { method: 'POST' });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: `Campaign ${action}ed`, variant: 'success' });
+        void loadMonitor();
+      } else {
+        toast({ title: 'Campaign action failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Campaign action failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
@@ -81,17 +105,23 @@ export default function CampaignMonitorPage() {
     setProcessingQueue(true);
     try {
       const res = await apiFetch('/api/jobs/tick', { method: 'POST' });
-      const data = await res.json().catch(() => ({}));
+      const { data, errorMessage } = await readApiJson<{ processed_count?: number }>(res);
       if (!res.ok) {
-        toast({ title: 'Queue processing failed', description: data.error, variant: 'error' });
+        toast({ title: 'Queue processing failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
       toast({
         title: 'Job queue processed',
-        description: `Executed ${data.processed_count || 0} pending job(s).`,
+        description: `Executed ${data?.processed_count || 0} pending job(s).`,
         variant: 'success',
       });
       void loadMonitor();
+    } catch (err) {
+      toast({
+        title: 'Queue processing failed',
+        description: err instanceof Error ? err.message : 'Network error.',
+        variant: 'error',
+      });
     } finally {
       setProcessingQueue(false);
     }

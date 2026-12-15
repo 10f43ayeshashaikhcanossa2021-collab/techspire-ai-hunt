@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 
 export default function ProfilePage() {
   const { user, profile, organisation, refreshProfile } = useAuth();
@@ -36,13 +36,15 @@ export default function ProfilePage() {
           organisation_name: orgName,
         }),
       });
+      const { errorMessage } = await readApiJson(res);
       if (res.ok) {
         await refreshProfile();
         toast({ title: 'Profile updated', variant: 'success' });
       } else {
-        const data = await res.json().catch(() => ({}));
-        toast({ title: 'Update failed', description: data.error, variant: 'error' });
+        toast({ title: 'Update failed', description: errorMessage || undefined, variant: 'error' });
       }
+    } catch (err) {
+      toast({ title: 'Update failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setSaving(false);
     }

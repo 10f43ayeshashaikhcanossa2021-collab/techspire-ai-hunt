@@ -10,7 +10,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PageHeader } from '@/components/ui/page-header';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Lead } from '@/types/domain';
 
 export default function InterestedLeadsPage() {
@@ -25,15 +25,13 @@ export default function InterestedLeadsPage() {
     }
     try {
       const res = await apiFetch('/api/leads', { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.leads) {
-          setLeads(
-            (data.leads as Lead[]).filter((l) =>
-              ['Interested', 'Meeting Scheduled', 'Proposal Shared'].includes(l.pipeline_stage)
-            )
-          );
-        }
+      const { data } = await readApiJson<{ leads?: Lead[] }>(res);
+      if (res.ok && data?.leads) {
+        setLeads(
+          data.leads.filter((l) =>
+            ['Interested', 'Meeting Scheduled', 'Proposal Shared'].includes(l.pipeline_stage)
+          )
+        );
       }
     } finally {
       setLoading(false);

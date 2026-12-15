@@ -21,7 +21,7 @@ import { Tabs } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Campaign } from '@/types/domain';
 
 interface CampaignRow extends Campaign {
@@ -47,14 +47,22 @@ export default function CampaignsPage() {
       const res = await apiFetch(`/api/campaigns?status=${statusFilter}`, {
         cache: 'no-store',
       });
+      const { data, errorMessage } = await readApiJson<{ campaigns?: CampaignRow[] }>(res);
       if (res.ok) {
-        const data = await res.json();
-        setCampaigns(data.campaigns || []);
+        setCampaigns(data?.campaigns || []);
+      } else if (errorMessage) {
+        toast({ title: 'Failed to load campaigns', description: errorMessage, variant: 'error' });
       }
+    } catch (err) {
+      toast({
+        title: 'Failed to load campaigns',
+        description: err instanceof Error ? err.message : 'Network error.',
+        variant: 'error',
+      });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, statusFilter]);
+  }, [firebaseConfigured, user, statusFilter, toast]);
 
   useEffect(() => {
     void loadCampaigns();
@@ -69,16 +77,20 @@ export default function CampaignsPage() {
       campaign.status === 'active'
         ? `/api/campaigns/${campaign.id}/pause`
         : `/api/campaigns/${campaign.id}/start`;
-    const res = await apiFetch(endpoint, { method: 'POST' });
-    if (res.ok) {
-      toast({
-        title: campaign.status === 'active' ? 'Campaign paused' : 'Campaign activated',
-        variant: 'success',
-      });
-      void loadCampaigns();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Status update failed', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch(endpoint, { method: 'POST' });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({
+          title: campaign.status === 'active' ? 'Campaign paused' : 'Campaign activated',
+          variant: 'success',
+        });
+        void loadCampaigns();
+      } else {
+        toast({ title: 'Status update failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Status update failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
@@ -89,14 +101,16 @@ export default function CampaignsPage() {
       const res = await apiFetch(`/api/campaigns/${deleteTarget.id}`, {
         method: 'DELETE',
       });
+      const { errorMessage } = await readApiJson(res);
       if (res.ok) {
         toast({ title: 'Campaign deleted', variant: 'info' });
         setDeleteTarget(null);
         void loadCampaigns();
       } else {
-        const data = await res.json().catch(() => ({}));
-        toast({ title: 'Delete failed', description: data.error, variant: 'error' });
+        toast({ title: 'Delete failed', description: errorMessage || undefined, variant: 'error' });
       }
+    } catch (err) {
+      toast({ title: 'Delete failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setDeleting(false);
     }

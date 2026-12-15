@@ -15,7 +15,7 @@ import { Tabs } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/useAuth';
 import { useOrgRealtime } from '@/hooks/useOrgRealtime';
 import { useToast } from '@/hooks/useToast';
-import { apiFetch } from '@/lib/firebase/apiFetch';
+import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Followup, Lead } from '@/types/domain';
 
 export default function FollowupsPage() {
@@ -40,20 +40,26 @@ export default function FollowupsPage() {
         apiFetch('/api/followups', { cache: 'no-store' }),
         apiFetch('/api/leads', { cache: 'no-store' }),
       ]);
+      const [{ data: fData, errorMessage: fErr }, { data: lData }] = await Promise.all([
+        readApiJson<{ followups?: Followup[] }>(fRes),
+        readApiJson<{ leads?: Lead[] }>(lRes),
+      ]);
       if (fRes.ok) {
-        const fData = await fRes.json();
-        setFollowups(fData.followups || []);
+        setFollowups(fData?.followups || []);
+      } else if (fErr) {
+        toast({ title: 'Failed to load follow-ups', description: fErr, variant: 'error' });
       }
       if (lRes.ok) {
-        const lData = await lRes.json();
-        const lList = (lData.leads || []) as Lead[];
+        const lList = lData?.leads || [];
         setLeads(lList);
         if (!leadId && lList[0]) setLeadId(lList[0].id);
       }
+    } catch (err) {
+      toast({ title: 'Failed to load follow-ups', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, leadId]);
+  }, [firebaseConfigured, user, leadId, toast]);
 
   useEffect(() => {
     void loadAll();
@@ -66,49 +72,61 @@ export default function FollowupsPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!leadId || !dueAt) return;
-    const res = await apiFetch('/api/followups', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lead_id: leadId,
-        due_at: new Date(dueAt).toISOString(),
-        notes,
-      }),
-    });
-    if (res.ok) {
-      toast({ title: 'Follow-up scheduled', variant: 'success' });
-      setDueAt('');
-      setNotes('');
-      void loadAll();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Failed to schedule follow-up', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch('/api/followups', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lead_id: leadId,
+          due_at: new Date(dueAt).toISOString(),
+          notes,
+        }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Follow-up scheduled', variant: 'success' });
+        setDueAt('');
+        setNotes('');
+        void loadAll();
+      } else {
+        toast({ title: 'Failed to schedule follow-up', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Failed to schedule follow-up', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
   const markComplete = async (id: string) => {
-    const res = await apiFetch(`/api/followups/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'completed' }),
-    });
-    if (res.ok) {
-      toast({ title: 'Follow-up completed', variant: 'success' });
-      loadAll();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Update failed', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch(`/api/followups/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'completed' }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Follow-up completed', variant: 'success' });
+        loadAll();
+      } else {
+        toast({ title: 'Update failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Update failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
   const deleteFollowup = async (id: string) => {
-    const res = await apiFetch(`/api/followups/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      toast({ title: 'Follow-up deleted', variant: 'info' });
-      void loadAll();
-    } else {
-      const data = await res.json().catch(() => ({}));
-      toast({ title: 'Delete failed', description: data.error, variant: 'error' });
+    try {
+      const res = await apiFetch(`/api/followups/${id}`, { method: 'DELETE' });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Follow-up deleted', variant: 'info' });
+        void loadAll();
+      } else {
+        toast({ title: 'Delete failed', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Delete failed', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 

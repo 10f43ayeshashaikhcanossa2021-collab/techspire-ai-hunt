@@ -58,6 +58,24 @@ export async function parseJsonBody<T>(
   return { ok: true, data: parsed.data };
 }
 
-export function apiError(message: string, status = 400) {
-  return NextResponse.json({ error: message }, { status });
+export function apiError(message: string, status = 400, code?: string) {
+  return NextResponse.json(
+    code ? { error: message, code } : { error: message },
+    { status }
+  );
+}
+
+export function handleApiError(
+  routeLabel: string,
+  err: unknown,
+  fallbackMessage = 'Internal server error.'
+) {
+  const errStatus = (err as { status?: number })?.status;
+  const status =
+    typeof errStatus === 'number' && errStatus >= 400 && errStatus < 600
+      ? errStatus
+      : 500;
+  const message = err instanceof Error && err.message ? err.message : fallbackMessage;
+  console.error(`[API ${routeLabel}]`, { status, message });
+  return apiError(message, status);
 }

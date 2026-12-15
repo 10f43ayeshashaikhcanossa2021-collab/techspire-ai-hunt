@@ -21,6 +21,8 @@ test('firestore.rules enforces global default deny and zero-trust invariants', (
   assert.match(rules, /'grounding_verified', 'ungrounded_claims'/);
   assert.match(rules, /existing\(\)\.decision == 'merged'/);
   assert.match(rules, /match \/users\/\{userId\}[\s\S]*allow list: if false;/);
+  assert.match(rules, /match \/profiles\/\{profileId\}[\s\S]*profileId == request\.auth\.uid/);
+  assert.match(rules, /match \/campaigns\/\{campaignId\}[\s\S]*isOrgMember\(existing\(\)\.organisation_id\)/);
 });
 
 test('firestore.rules covers every collection defined in firebase-blueprint.json', () => {

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import type { DiscoveryJob } from '@/types/domain';
 
 export async function GET(request: Request) {
@@ -21,6 +21,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ jobs: jobs.slice(0, 50) });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load discovery jobs.', 500);
+    return handleApiError('GET /api/discovery/jobs', err, 'Failed to load discovery jobs.');
   }
 }

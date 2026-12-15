@@ -48,7 +48,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const ws = await ensureUserWorkspace(currentUser);
       setProfile(ws.profile);
       setOrganisation(ws.organisation);
-    } catch {
+    } catch (err) {
+      console.warn(
+        '[auth] Workspace sync error:',
+        err instanceof Error ? err.message : 'Unable to sync profile'
+      );
       setProfile(null);
       setOrganisation(null);
     }
