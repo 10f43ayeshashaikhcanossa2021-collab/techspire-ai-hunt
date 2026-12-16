@@ -3,6 +3,10 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import { getAdminFirestore, verifyFirebaseIdToken } from '@/lib/firebase/admin';
 import { isFirebaseConfigured } from '@/lib/firebase/config';
 import { FirestoreRestClient, type CommitWriteOp } from '@/lib/firebase/firestoreRest';
+import {
+  acceptWorkspaceInvite,
+  findPendingInviteForEmail,
+} from '@/lib/services/WorkspaceInviteService';
 import type { Organisation, Profile, UserRole } from '@/types/domain';
 
 interface MembershipDoc {
@@ -187,6 +191,11 @@ export interface WorkspaceRestStore {
     collectionName: string,
     docId: string
   ): Promise<(T & { id: string }) | null>;
+  listByField?<T = Record<string, unknown>>(
+    collectionName: string,
+    fieldPath: string,
+    fieldValue: string
+  ): Promise<Array<T & { id: string }>>;
   batchCommit(ops: CommitWriteOp[]): Promise<void>;
 }
 
@@ -207,6 +216,28 @@ export async function resolveWithRestClient(
     db.getDoc<Profile>('profiles', uid),
     db.getDoc<{ organisation_id?: string; display_name?: string; role?: UserRole }>('users', uid),
   ]);
+
+  // On very first login (no profile/user yet), auto-join pending invite addressed to verified email
+  if (!existingProfile && !existingUser && typeof db.listByField === 'function') {
+    const pendingInvite = await findPendingInviteForEmail(
+      { listByField: db.listByField.bind(db) },
+      email
+    );
+    if (pendingInvite) {
+      const joined = await acceptWorkspaceInvite({
+        db,
+        invite: pendingInvite,
+        uid,
+        email,
+        displayName,
+      });
+      return {
+        organisationId: joined.organisationId,
+        displayName,
+        role: joined.role,
+      };
+    }
+  }
 
   const targetOrgId =
     existingProfile?.organisation_id || existingUser?.organisation_id || personalOrgId;

@@ -214,6 +214,19 @@ export class FirestoreRestClient {
       orderBy?: { field: string; direction?: 'asc' | 'desc' };
     }
   ): Promise<Array<T & { id: string }>> {
+    return this.listByField<T>(collectionName, 'organisation_id', organisationId, options);
+  }
+
+  async listByField<T = Record<string, unknown>>(
+    collectionName: string,
+    fieldPath: string,
+    fieldValue: string,
+    options?: {
+      limit?: number;
+      where?: Partial<Record<string, unknown>>;
+      orderBy?: { field: string; direction?: 'asc' | 'desc' };
+    }
+  ): Promise<Array<T & { id: string }>> {
     const rows = await this.requestJson<FirestoreRunQueryRow[]>(
       `${this.baseUrl}:runQuery`,
       {
@@ -223,9 +236,9 @@ export class FirestoreRestClient {
             from: [{ collectionId: collectionName }],
             where: {
               fieldFilter: {
-                field: { fieldPath: 'organisation_id' },
+                field: { fieldPath },
                 op: 'EQUAL',
-                value: { stringValue: organisationId },
+                value: { stringValue: fieldValue },
               },
             },
           },

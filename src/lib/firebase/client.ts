@@ -258,6 +258,13 @@ async function runEnsureUserWorkspace(
       throw new Error('Workspace membership for this organisation is missing.');
     }
 
+    // On first-time login before creating an isolated personal org, check server bootstrap
+    // so any pending co-owner / team invitation for this verified email is auto-accepted.
+    if (!profileSnap.exists() && !userSnap.exists()) {
+      const serverWs = await bootstrapViaServerApi().catch(() => null);
+      if (serverWs) return serverWs;
+    }
+
     const email = (user.email || `${user.uid}@users.local`).slice(0, 254);
     const batch = writeBatch(db);
     let writeCount = 0;

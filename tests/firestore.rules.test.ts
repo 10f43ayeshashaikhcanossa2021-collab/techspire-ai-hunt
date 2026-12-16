@@ -24,6 +24,7 @@ test('firestore.rules enforces global default deny and zero-trust invariants', (
   assert.match(rules, /match \/profiles\/\{profileId\}[\s\S]*profileId == request\.auth\.uid/);
   assert.match(rules, /match \/organisations\/\{organisationId\}[\s\S]*organisationId == \('org_' \+ request\.auth\.uid\)[\s\S]*resource == null/);
   assert.match(rules, /match \/memberships\/\{membershipId\}[\s\S]*resource == null && membershipId == \('org_' \+ request\.auth\.uid \+ '_' \+ request\.auth\.uid\)/);
+  assert.match(rules, /match \/workspace_invites\/\{inviteId\}[\s\S]*invited_email == request\.auth\.token\.email\.lower\(\)/);
   assert.match(rules, /match \/campaigns\/\{campaignId\}[\s\S]*isOrgMember\(existing\(\)\.organisation_id\)/);
 });
 
@@ -52,6 +53,7 @@ test('firestore.rules covers every collection defined in firebase-blueprint.json
     'proposals',
     'duplicate_decisions',
     'ai_usage',
+    'workspace_invites',
   ];
 
   for (const col of expectedCollections) {

@@ -12,8 +12,10 @@ import {
   resolveWithRestClient,
   type ServerAuthDeps,
 } from '../src/lib/firebase/server';
+import { acceptWorkspaceInvite } from '../src/lib/services/WorkspaceInviteService';
 import { DashboardService } from '../src/lib/services/DashboardService';
 import { campaignCreateSchema } from '../src/lib/validation/schemas';
+import type { WorkspaceInvite } from '../src/types/domain';
 
 interface InMemoryStoreOptions {
   enforceCircularGetOnEmpty?: boolean;
@@ -90,6 +92,19 @@ function createInMemoryFirestore(options: InMemoryStoreOptions = {}) {
           const out: Array<T & { id: string }> = [];
           for (const [k, v] of docs.entries()) {
             if (k.startsWith(`${collectionName}/`) && v.organisation_id === organisationId) {
+              out.push(structuredClone(v) as T & { id: string });
+            }
+          }
+          return out;
+        },
+        async listByField<T = Record<string, unknown>>(
+          collectionName: string,
+          fieldPath: string,
+          fieldValue: string
+        ) {
+          const out: Array<T & { id: string }> = [];
+          for (const [k, v] of docs.entries()) {
+            if (k.startsWith(`${collectionName}/`) && v[fieldPath] === fieldValue) {
               out.push(structuredClone(v) as T & { id: string });
             }
           }
@@ -509,4 +524,115 @@ test('application startup and existing custom/invited workspaces work without FI
     assert.equal(revoked.status, 403);
     assert.equal(revoked.code, 'MEMBERSHIP_INACTIVE');
   }
+});
+
+test('co-owner invite lets ayeshalk2025@gmail.com share Vinay workspace as owner on first login or after switching, while blocking strangers', async () => {
+  const store = createInMemoryFirestore();
+  // Seed Vinay's workspace and a pending co-owner invite for ayeshalk2025@gmail.com
+  store.seed('organisations', 'org_vinay_uid', {
+    id: 'org_vinay_uid',
+    name: 'Vinay & Ayesha Workspace',
+    owner_id: 'vinay_uid',
+  });
+  store.seed('memberships', 'org_vinay_uid_vinay_uid', {
+    id: 'org_vinay_uid_vinay_uid',
+    organisation_id: 'org_vinay_uid',
+    user_id: 'vinay_uid',
+    role: 'owner',
+    status: 'active',
+  });
+  store.seed('campaigns', 'camp_shared_1', {
+    organisation_id: 'org_vinay_uid',
+    name: 'Shared Outbound Campaign',
+    status: 'active',
+  });
+  store.seed('workspace_invites', 'inv_ayesha_1', {
+    id: 'inv_ayesha_1',
+    organisation_id: 'org_vinay_uid',
+    organisation_name: 'Vinay & Ayesha Workspace',
+    invited_email: 'ayeshalk2025@gmail.com',
+    role: 'owner',
+    status: 'pending',
+    invited_by: 'vinay_uid',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+
+  // 1. Stranger cannot accept ayeshalk2025@gmail.com invite
+  const inviteDoc = store.docs.get('workspace_invites/inv_ayesha_1') as unknown as WorkspaceInvite;
+  await assert.rejects(
+    () =>
+      acceptWorkspaceInvite({
+        db: store.makeRestClient('stranger_uid'),
+        invite: inviteDoc,
+        uid: 'stranger_uid',
+        email: 'stranger@evil.com',
+        displayName: 'Stranger',
+      }),
+    /different email/i
+  );
+
+  // 2. First login by ayeshalk2025@gmail.com auto-accepts invite and lands in org_vinay_uid as owner
+  const ayeshaFirstAuth = await getServerAuthContext(
+    new Request('http://localhost/api/campaigns', {
+      headers: { Authorization: 'Bearer ayesha-tok' },
+    }),
+    {
+      isConfigured: () => true,
+      verifyToken: async () => fakeToken('ayesha_uid', 'ayeshalk2025@gmail.com', true),
+      getAdminDb: () => null,
+      createRestClient: () =>
+        store.makeRestClient('ayesha_uid') as unknown as FirestoreRestClient,
+    }
+  );
+  assert.equal(ayeshaFirstAuth.ok, true);
+  if (ayeshaFirstAuth.ok) {
+    assert.equal(ayeshaFirstAuth.context.organisationId, 'org_vinay_uid');
+    assert.equal(ayeshaFirstAuth.context.role, 'owner');
+    const sharedCampaigns = await ayeshaFirstAuth.context.db.listByOrg(
+      'campaigns',
+      ayeshaFirstAuth.context.organisationId
+    );
+    assert.equal(sharedCampaigns.length, 1);
+  }
+  assert.equal(store.docs.get('workspace_invites/inv_ayesha_1')?.status, 'accepted');
+
+  // 3. Existing user switching workspace via acceptWorkspaceInvite updates profile/users/membership atomically
+  store.seed('profiles', 'ayesha_uid_2', {
+    id: 'ayesha_uid_2',
+    uid: 'ayesha_uid_2',
+    organisation_id: 'org_ayesha_uid_2',
+    display_name: 'Ayesha Two',
+    role: 'owner',
+  });
+  store.seed('users', 'ayesha_uid_2', {
+    uid: 'ayesha_uid_2',
+    email: 'ayeshalk2025@gmail.com',
+    display_name: 'Ayesha Two',
+    organisation_id: 'org_ayesha_uid_2',
+    role: 'owner',
+  });
+  store.seed('workspace_invites', 'inv_ayesha_2', {
+    id: 'inv_ayesha_2',
+    organisation_id: 'org_vinay_uid',
+    organisation_name: 'Vinay & Ayesha Workspace',
+    invited_email: 'ayeshalk2025@gmail.com',
+    role: 'owner',
+    status: 'pending',
+    invited_by: 'vinay_uid',
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
+
+  const switched = await acceptWorkspaceInvite({
+    db: store.makeRestClient('ayesha_uid_2'),
+    invite: store.docs.get('workspace_invites/inv_ayesha_2') as unknown as WorkspaceInvite,
+    uid: 'ayesha_uid_2',
+    email: 'ayeshalk2025@gmail.com',
+    displayName: 'Ayesha Two',
+  });
+  assert.equal(switched.organisationId, 'org_vinay_uid');
+  assert.equal(switched.role, 'owner');
+  assert.equal(store.docs.get('profiles/ayesha_uid_2')?.organisation_id, 'org_vinay_uid');
+  assert.equal(store.docs.get('memberships/org_vinay_uid_ayesha_uid_2')?.status, 'active');
 });

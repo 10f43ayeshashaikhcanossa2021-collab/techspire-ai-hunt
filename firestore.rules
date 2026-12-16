@@ -54,6 +54,11 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/memberships/$(orgId + '_' + request.auth.uid)).data.role in ['owner', 'admin'];
     }
 
+    function isOrgOwner(orgId) {
+      return isOrgMember(orgId)
+        && get(/databases/$(database)/documents/memberships/$(orgId + '_' + request.auth.uid)).data.role == 'owner';
+    }
+
     function campaignBelongsToOrg(campaignId, orgId) {
       return isValidId(campaignId)
         && exists(/databases/$(database)/documents/campaigns/$(campaignId))
@@ -111,12 +116,30 @@ service cloud.firestore {
 
     function isValidMembership(data) {
       return data.keys().hasAll(['id', 'organisation_id', 'user_id', 'role', 'status', 'created_at', 'updated_at'])
-        && data.keys().hasOnly(['id', 'organisation_id', 'user_id', 'role', 'status', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'user_id', 'role', 'status', 'invite_id', 'created_at', 'updated_at'])
         && isValidId(data.id)
         && isValidId(data.organisation_id)
         && isValidId(data.user_id)
         && data.role in ['owner', 'admin', 'member']
         && data.status in ['active', 'invited', 'revoked']
+        && isOptionalString(data, 'invite_id', 160)
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data) {
+      return data.keys().hasAll(['id', 'organisation_id', 'organisation_name', 'invited_email', 'role', 'status', 'invited_by', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'organisation_name', 'invited_email', 'role', 'status', 'invited_by', 'invited_by_email', 'accepted_by', 'accepted_at', 'created_at', 'updated_at'])
+        && isValidId(data.id)
+        && isValidId(data.organisation_id)
+        && data.organisation_name is string && data.organisation_name.size() >= 2 && data.organisation_name.size() <= 120
+        && data.invited_email is string && data.invited_email.size() >= 3 && data.invited_email.size() <= 254 && data.invited_email == data.invited_email.lower()
+        && data.role in ['owner', 'admin', 'member']
+        && data.status in ['pending', 'accepted', 'revoked']
+        && isValidId(data.invited_by)
+        && isOptionalString(data, 'invited_by_email', 254)
+        && isOptionalString(data, 'accepted_by', 160)
+        && isOptionalString(data, 'accepted_at', 64)
         && data.created_at is timestamp
         && data.updated_at is timestamp;
     }
@@ -411,22 +434,37 @@ service cloud.firestore {
         && userId == request.auth.uid
         && isValidUser(incoming())
         && incoming().uid == request.auth.uid
-        && incoming().role == 'owner'
-        && incoming().organisation_id == ('org_' + request.auth.uid)
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
-        && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid));
+        && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid))
+        && (
+          (incoming().role == 'owner' && incoming().organisation_id == ('org_' + request.auth.uid))
+          || (
+            getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.status == 'active'
+            && incoming().role == getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.role
+          )
+        );
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && userId == request.auth.uid
         && isValidUser(incoming())
         && incoming().uid == existing().uid
         && incoming().email == existing().email
-        && incoming().organisation_id == existing().organisation_id
-        && incoming().role == existing().role
         && incoming().created_at == existing().created_at
         && incoming().updated_at == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'updated_at']);
+        && (
+          (
+            incoming().organisation_id == existing().organisation_id
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'updated_at'])
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['organisation_id', 'role', 'updated_at'])
+            && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid))
+            && getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.status == 'active'
+            && incoming().role == getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.role
+          )
+        );
       allow delete: if false;
     }
 
@@ -440,22 +478,37 @@ service cloud.firestore {
         && isValidProfile(incoming())
         && incoming().id == request.auth.uid
         && incoming().uid == request.auth.uid
-        && incoming().role == 'owner'
-        && incoming().organisation_id == ('org_' + request.auth.uid)
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
-        && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid));
+        && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid))
+        && (
+          (incoming().role == 'owner' && incoming().organisation_id == ('org_' + request.auth.uid))
+          || (
+            getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.status == 'active'
+            && incoming().role == getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.role
+          )
+        );
       allow update: if isVerifiedUser()
         && isValidId(profileId)
         && profileId == request.auth.uid
         && isValidProfile(incoming())
         && incoming().id == existing().id
         && incoming().uid == existing().uid
-        && incoming().organisation_id == existing().organisation_id
-        && incoming().role == existing().role
         && incoming().created_at == existing().created_at
         && incoming().updated_at == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'updated_at']);
+        && (
+          (
+            incoming().organisation_id == existing().organisation_id
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['display_name', 'updated_at'])
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['organisation_id', 'role', 'updated_at'])
+            && existsAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid))
+            && getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.status == 'active'
+            && incoming().role == getAfter(/databases/$(database)/documents/memberships/$(incoming().organisation_id + '_' + request.auth.uid)).data.role
+          )
+        );
       allow delete: if false;
     }
 
@@ -503,14 +556,82 @@ service cloud.firestore {
         && isValidMembership(incoming())
         && incoming().id == membershipId
         && incoming().user_id == request.auth.uid
-        && incoming().role == 'owner'
         && incoming().status == 'active'
-        && incoming().organisation_id == ('org_' + request.auth.uid)
         && membershipId == (incoming().organisation_id + '_' + request.auth.uid)
         && incoming().created_at == request.time
         && incoming().updated_at == request.time
-        && existsAfter(/databases/$(database)/documents/organisations/$(incoming().organisation_id));
+        && (
+          (
+            incoming().organisation_id == ('org_' + request.auth.uid)
+            && incoming().role == 'owner'
+            && existsAfter(/databases/$(database)/documents/organisations/$(incoming().organisation_id))
+          )
+          || (
+            'invite_id' in incoming()
+            && isValidId(incoming().invite_id)
+            && exists(/databases/$(database)/documents/workspace_invites/$(incoming().invite_id))
+            && get(/databases/$(database)/documents/workspace_invites/$(incoming().invite_id)).data.status == 'pending'
+            && get(/databases/$(database)/documents/workspace_invites/$(incoming().invite_id)).data.organisation_id == incoming().organisation_id
+            && get(/databases/$(database)/documents/workspace_invites/$(incoming().invite_id)).data.role == incoming().role
+            && request.auth.token.email is string
+            && get(/databases/$(database)/documents/workspace_invites/$(incoming().invite_id)).data.invited_email == request.auth.token.email.lower()
+            && getAfter(/databases/$(database)/documents/workspace_invites/$(incoming().invite_id)).data.status == 'accepted'
+          )
+        );
       allow update, delete: if false;
+    }
+
+    // Workspace Invites (co-owner & teammate invitations)
+    match /workspace_invites/{inviteId} {
+      allow get: if isSignedIn()
+        && isValidId(inviteId)
+        && (
+          isOrgMember(existing().organisation_id)
+          || (isVerifiedUser() && request.auth.token.email is string && existing().invited_email == request.auth.token.email.lower())
+        );
+      allow list: if isSignedIn()
+        && (
+          isOrgMember(existing().organisation_id)
+          || (isVerifiedUser() && request.auth.token.email is string && existing().invited_email == request.auth.token.email.lower())
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidWorkspaceInvite(incoming())
+        && incoming().id == inviteId
+        && incoming().status == 'pending'
+        && incoming().invited_by == request.auth.uid
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time
+        && isOrgAdmin(incoming().organisation_id)
+        && (incoming().role != 'owner' || isOrgOwner(incoming().organisation_id));
+      allow update: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidWorkspaceInvite(incoming())
+        && incoming().id == existing().id
+        && incoming().organisation_id == existing().organisation_id
+        && incoming().organisation_name == existing().organisation_name
+        && incoming().invited_email == existing().invited_email
+        && incoming().role == existing().role
+        && incoming().invited_by == existing().invited_by
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && existing().status == 'pending'
+        && (
+          (
+            isOrgAdmin(existing().organisation_id)
+            && incoming().status == 'revoked'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
+          )
+          || (
+            request.auth.token.email is string
+            && existing().invited_email == request.auth.token.email.lower()
+            && incoming().status == 'accepted'
+            && incoming().accepted_by == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'accepted_by', 'accepted_at', 'updated_at'])
+            && existsAfter(/databases/$(database)/documents/memberships/$(existing().organisation_id + '_' + request.auth.uid))
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(inviteId) && isOrgAdmin(existing().organisation_id);
     }
 
     // Campaigns

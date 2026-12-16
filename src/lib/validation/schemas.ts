@@ -198,3 +198,8 @@ export const profileUpdateSchema = z.object({
   display_name: z.string().trim().min(1).max(120),
   organisation_name: z.string().trim().min(2).max(120).optional(),
 });
+
+export const workspaceInviteCreateSchema = z.object({
+  email: z.string().trim().email('Valid email address is required').max(254),
+  role: z.enum(['owner', 'admin', 'member']).default('owner'),
+});

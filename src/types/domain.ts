@@ -51,6 +51,21 @@ export interface Profile {
   updated_at: string;
 }
 
+export interface WorkspaceInvite {
+  id: string;
+  organisation_id: string;
+  organisation_name: string;
+  invited_email: string;
+  role: UserRole;
+  status: 'pending' | 'accepted' | 'revoked';
+  invited_by: string;
+  invited_by_email?: string | null;
+  accepted_by?: string | null;
+  accepted_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Campaign {
   id: string;
   organisation_id: string;

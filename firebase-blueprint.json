@@ -58,6 +58,26 @@
       },
       "required": ["id", "organisation_id", "user_id", "role", "status", "created_at", "updated_at"]
     },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Email-verified invitation allowing an existing workspace owner/admin to add a co-owner or team member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "organisation_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "invited_email": { "type": "string", "format": "email", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "status": { "type": "string", "enum": ["pending", "accepted", "revoked"] },
+        "invited_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invited_by_email": { "type": ["string", "null"] },
+        "accepted_by": { "type": ["string", "null"] },
+        "accepted_at": { "type": ["string", "null"] },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organisation_id", "organisation_name", "invited_email", "role", "status", "invited_by", "created_at", "updated_at"]
+    },
     "Campaign": {
       "title": "Campaign",
       "description": "B2B lead discovery and research campaign scoped to an organisation.",
@@ -447,6 +467,10 @@
     "/ai_usage/{usageId}": {
       "schema": { "$ref": "#/entities/AiUsage" },
       "description": "Log of AI generation calls for quota and auditing isolated by organisation_id."
+    },
+    "/workspace_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Co-owner and teammate workspace invitations scoped by organisation_id and invited_email."
     }
   }
 }
