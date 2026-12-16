@@ -4,7 +4,11 @@ import type { DecodedIdToken } from 'firebase-admin/auth';
 import { GET as getCampaigns, POST as postCampaign } from '../src/app/api/campaigns/route';
 import { GET as getDashboardStats } from '../src/app/api/dashboard/stats/route';
 import { GET as getDiscoveryJobs } from '../src/app/api/discovery/jobs/route';
-import { parseServiceAccountKey, getFirebaseAdminCredentialStatus } from '../src/lib/firebase/admin';
+import {
+  getFirebaseAdminCredentialStatus,
+  parseServiceAccountKey,
+  verifyFirebaseIdToken,
+} from '../src/lib/firebase/admin';
 import { FirestoreRestClient, type CommitWriteOp } from '../src/lib/firebase/firestoreRest';
 import {
   getServerAuthContext,
@@ -635,4 +639,14 @@ test('co-owner invite lets ayeshalk2025@gmail.com share Vinay workspace as owner
   assert.equal(switched.role, 'owner');
   assert.equal(store.docs.get('profiles/ayesha_uid_2')?.organisation_id, 'org_vinay_uid');
   assert.equal(store.docs.get('memberships/org_vinay_uid_ayesha_uid_2')?.status, 'active');
+});
+
+test('firebase-admin/auth loads without ERR_REQUIRE_ESM and rejects malformed tokens safely', async () => {
+  await assert.rejects(
+    () => verifyFirebaseIdToken('not-a-valid-jwt'),
+    (err: unknown) => {
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '';
+      return code === 'auth/argument-error';
+    }
+  );
 });
