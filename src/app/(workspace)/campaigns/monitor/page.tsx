@@ -105,14 +105,22 @@ export default function CampaignMonitorPage() {
     setProcessingQueue(true);
     try {
       const res = await apiFetch('/api/jobs/tick', { method: 'POST' });
-      const { data, errorMessage } = await readApiJson<{ processed_count?: number }>(res);
+      const { data, errorMessage } = await readApiJson<{
+        processed_count?: number;
+        skipped_backoff_count?: number;
+      }>(res);
       if (!res.ok) {
         toast({ title: 'Queue processing failed', description: errorMessage || undefined, variant: 'error' });
         return;
       }
+      const executed = data?.processed_count || 0;
+      const backoff = data?.skipped_backoff_count || 0;
       toast({
         title: 'Job queue processed',
-        description: `Executed ${data?.processed_count || 0} pending job(s).`,
+        description:
+          backoff > 0
+            ? `Executed ${executed} ready job(s); ${backoff} job(s) waiting for retry backoff.`
+            : `Executed ${executed} pending job(s).`,
         variant: 'success',
       });
       void loadMonitor();

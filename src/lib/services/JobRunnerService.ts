@@ -65,8 +65,17 @@ export class JobRunnerService implements BackgroundJobAdapter {
   }
 
   async markRunning(organisationId: string, jobId: string): Promise<void> {
+    await this.claimPendingJob(organisationId, jobId);
+  }
+
+  async claimPendingJob(organisationId: string, jobId: string): Promise<boolean> {
     const current = await this.db.getDoc<DiscoveryJob>('research_jobs', jobId);
-    if (!current || current.organisation_id !== organisationId) return;
+    if (!current || current.organisation_id !== organisationId) return false;
+    if (current.status !== 'pending' || current.cancel_requested) return false;
+    if (current.next_retry_at && new Date(current.next_retry_at).getTime() > Date.now()) {
+      return false;
+    }
+
     const nextAttempt = (current.attempt_count || 0) + 1;
 
     await this.db.patchDoc('research_jobs', jobId, {
@@ -74,6 +83,31 @@ export class JobRunnerService implements BackgroundJobAdapter {
       attempt_count: nextAttempt,
       last_error: null,
     });
+    return true;
+  }
+
+  async recoverStaleRunningJobs(
+    organisationId: string,
+    staleAfterMs = 5 * 60 * 1000
+  ): Promise<number> {
+    const runningJobs = await this.db.listByOrg<DiscoveryJob>('research_jobs', organisationId, {
+      where: { status: 'running' },
+      limit: 10,
+    });
+
+    const cutoff = Date.now() - staleAfterMs;
+    let recovered = 0;
+    for (const job of runningJobs) {
+      const updatedMs = new Date(job.updated_at || job.created_at).getTime();
+      if (!Number.isFinite(updatedMs) || updatedMs > cutoff) continue;
+      await this.markFailed(
+        organisationId,
+        job.id,
+        'Previous execution exceeded runtime budget; queued for retry.'
+      );
+      recovered++;
+    }
+    return recovered;
   }
 
   async updateProgress(organisationId: string, jobId: string, done: number, total: number): Promise<void> {
