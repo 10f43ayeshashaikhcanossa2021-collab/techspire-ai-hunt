@@ -74,8 +74,8 @@ function FindLeadsInner() {
       if (res.ok) {
         const list = data?.campaigns || [];
         setCampaigns(list);
-        if (!selectedCampaignId && list.length > 0) {
-          setSelectedCampaignId(list[0].id);
+        if (list.length > 0) {
+          setSelectedCampaignId((prev) => prev || list[0].id);
         }
       } else if (errorMessage) {
         setError(errorMessage);
@@ -83,7 +83,7 @@ function FindLeadsInner() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load campaigns.');
     }
-  }, [firebaseConfigured, user, selectedCampaignId]);
+  }, [firebaseConfigured, user]);
 
   useEffect(() => {
     void loadCampaigns();

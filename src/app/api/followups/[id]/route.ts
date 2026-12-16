@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { followupUpdateSchema } from '@/lib/validation/schemas';
 import type { Followup } from '@/types/domain';
 
@@ -30,7 +30,7 @@ export async function PATCH(
 
     return NextResponse.json({ followup });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to update follow-up.', 500);
+    return handleApiError('PATCH /api/followups/[id]', err, 'Failed to update follow-up.');
   }
 }
 
@@ -53,6 +53,6 @@ export async function DELETE(
     await db.deleteDoc('follow_ups', id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to delete follow-up.', 500);
+    return handleApiError('DELETE /api/followups/[id]', err, 'Failed to delete follow-up.');
   }
 }

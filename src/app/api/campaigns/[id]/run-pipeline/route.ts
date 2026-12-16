@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { PipelineService } from '@/lib/services/PipelineService';
 import type { Campaign } from '@/types/domain';
 
@@ -48,9 +48,6 @@ export async function POST(
       results: batch.results,
     });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Pipeline execution failed.',
-      400
-    );
+    return handleApiError('POST /api/campaigns/[id]/run-pipeline', err, 'Pipeline execution failed.', 400);
   }
 }

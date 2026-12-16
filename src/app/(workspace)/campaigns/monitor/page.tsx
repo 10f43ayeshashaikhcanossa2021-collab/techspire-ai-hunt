@@ -250,7 +250,12 @@ export default function CampaignMonitorPage() {
           <CardTitle>Campaign Execution Controls</CardTitle>
         </CardHeader>
         <CardContent className="divide-y divide-slate-100">
-          {campaigns.map((c) => (
+          {campaigns.length === 0 ? (
+            <div className="py-8 text-center text-sm text-slate-500">
+              No campaigns found yet. Create a campaign to manage live execution controls.
+            </div>
+          ) : (
+            campaigns.map((c) => (
             <div key={c.id} className="py-3 flex items-center justify-between gap-4">
               <div>
                 <Link
@@ -280,7 +285,8 @@ export default function CampaignMonitorPage() {
                 </Button>
               </div>
             </div>
-          ))}
+          ))
+          )}
         </CardContent>
       </Card>
     </div>

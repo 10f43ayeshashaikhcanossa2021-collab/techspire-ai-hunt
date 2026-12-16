@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { JobRunnerService } from '@/lib/services/JobRunnerService';
 import type { Campaign, DiscoveryJob } from '@/types/domain';
 
@@ -48,6 +48,6 @@ export async function POST(
 
     return NextResponse.json({ campaign });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to pause campaign.', 500);
+    return handleApiError('POST /api/campaigns/[id]/pause', err, 'Failed to pause campaign.');
   }
 }

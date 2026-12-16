@@ -141,3 +141,19 @@ export async function cascadeDeleteCampaign(
 
   await db.deleteDoc('campaigns', campaignId);
 }
+
+export async function cascadeDeleteDeal(
+  db: FirestoreRestClient,
+  organisationId: string,
+  dealId: string
+): Promise<void> {
+  const proposals = await db.listByOrg<OrgScopedChild>('proposals', organisationId, {
+    where: { deal_id: dealId },
+  });
+  await deleteCollectionIds(
+    db,
+    'proposals',
+    proposals.map((p) => p.id)
+  );
+  await db.deleteDoc('deals', dealId);
+}

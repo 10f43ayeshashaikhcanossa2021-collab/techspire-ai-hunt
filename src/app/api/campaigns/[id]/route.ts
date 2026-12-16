@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { cascadeDeleteCampaign } from '@/lib/server/cascadeDelete';
 import { campaignUpdateSchema } from '@/lib/validation/schemas';
 import type { Activity, Campaign, DiscoveryJob, Lead } from '@/types/domain';
@@ -42,7 +42,7 @@ export async function GET(
       activities: activities.slice(0, 15),
     });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load campaign.', 500);
+    return handleApiError('GET /api/campaigns/[id]', err, 'Failed to load campaign.');
   }
 }
 
@@ -72,7 +72,7 @@ export async function PATCH(
     );
     return NextResponse.json({ campaign });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to update campaign.', 500);
+    return handleApiError('PATCH /api/campaigns/[id]', err, 'Failed to update campaign.');
   }
 }
 
@@ -95,6 +95,6 @@ export async function DELETE(
     await cascadeDeleteCampaign(db, organisationId, id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to delete campaign.', 500);
+    return handleApiError('DELETE /api/campaigns/[id]', err, 'Failed to delete campaign.');
   }
 }

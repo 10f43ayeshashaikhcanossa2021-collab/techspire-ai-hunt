@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { PitchGenerationService } from '@/lib/services/PitchGenerationService';
 import { pitchGenerateSchema } from '@/lib/validation/schemas';
 import type { Lead, SalesPitch, SalesPitchVersion } from '@/types/domain';
@@ -65,7 +65,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ pitches: enriched });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load pitches.', 500);
+    return handleApiError('GET /api/pitches', err, 'Failed to load pitches.');
   }
 }
 
@@ -86,9 +86,6 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ pitches }, { status: 201 });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Failed to generate sales pitches.',
-      400
-    );
+    return handleApiError('POST /api/pitches', err, 'Failed to generate sales pitches.', 400);
   }
 }

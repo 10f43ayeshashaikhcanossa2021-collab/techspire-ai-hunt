@@ -52,14 +52,14 @@ export default function FollowupsPage() {
       if (lRes.ok) {
         const lList = lData?.leads || [];
         setLeads(lList);
-        if (!leadId && lList[0]) setLeadId(lList[0].id);
+        if (lList[0]) setLeadId((prev) => prev || lList[0].id);
       }
     } catch (err) {
       toast({ title: 'Failed to load follow-ups', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, leadId, toast]);
+  }, [firebaseConfigured, user, toast]);
 
   useEffect(() => {
     void loadAll();

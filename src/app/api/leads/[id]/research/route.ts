@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { WebsiteResearchService } from '@/lib/services/WebsiteResearchService';
 
 export async function POST(
@@ -19,9 +19,6 @@ export async function POST(
     });
     return NextResponse.json({ audit });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Website audit failed.',
-      400
-    );
+    return handleApiError('POST /api/leads/[id]/research', err, 'Website audit failed.', 400);
   }
 }

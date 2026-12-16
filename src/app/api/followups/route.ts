@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { followupCreateSchema } from '@/lib/validation/schemas';
 import type { Followup, Lead } from '@/types/domain';
 
@@ -49,7 +49,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ followups: enriched });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load follow-ups.', 500);
+    return handleApiError('GET /api/followups', err, 'Failed to load follow-ups.');
   }
 }
 
@@ -86,6 +86,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ followup }, { status: 201 });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to schedule follow-up.', 500);
+    return handleApiError('POST /api/followups', err, 'Failed to schedule follow-up.');
   }
 }

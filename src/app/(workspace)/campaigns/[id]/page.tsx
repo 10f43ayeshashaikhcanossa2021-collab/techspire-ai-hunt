@@ -127,32 +127,62 @@ export default function CampaignDetailPage() {
   const toggleStatus = async () => {
     if (!campaign) return;
     const action = campaign.status === 'active' ? 'pause' : 'start';
-    const res = await apiFetch(`/api/campaigns/${campaign.id}/${action}`, {
-      method: 'POST',
-    });
-    if (res.ok) {
+    try {
+      const res = await apiFetch(`/api/campaigns/${campaign.id}/${action}`, {
+        method: 'POST',
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (!res.ok) {
+        toast({
+          title: action === 'pause' ? 'Failed to pause campaign' : 'Failed to start campaign',
+          description: errorMessage || undefined,
+          variant: 'error',
+        });
+        return;
+      }
       toast({
         title: action === 'pause' ? 'Campaign paused' : 'Campaign started',
         variant: 'success',
       });
       void loadData();
+    } catch (err) {
+      toast({
+        title: action === 'pause' ? 'Failed to pause campaign' : 'Failed to start campaign',
+        description: err instanceof Error ? err.message : 'Network error.',
+        variant: 'error',
+      });
     }
   };
 
   const handleArchive = async () => {
     if (!campaign) return;
     const nextStatus = campaign.status === 'archived' ? 'active' : 'archived';
-    const res = await apiFetch(`/api/campaigns/${campaign.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    if (res.ok) {
+    try {
+      const res = await apiFetch(`/api/campaigns/${campaign.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (!res.ok) {
+        toast({
+          title: nextStatus === 'archived' ? 'Failed to archive campaign' : 'Failed to restore campaign',
+          description: errorMessage || undefined,
+          variant: 'error',
+        });
+        return;
+      }
       toast({
         title: nextStatus === 'archived' ? 'Campaign archived' : 'Campaign restored',
         variant: 'info',
       });
       void loadData();
+    } catch (err) {
+      toast({
+        title: nextStatus === 'archived' ? 'Failed to archive campaign' : 'Failed to restore campaign',
+        description: err instanceof Error ? err.message : 'Network error.',
+        variant: 'error',
+      });
     }
   };
 

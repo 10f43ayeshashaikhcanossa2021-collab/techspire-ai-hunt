@@ -18,6 +18,7 @@ import { apiFetch, readApiJson } from '@/lib/firebase/apiFetch';
 import type { Deal, Lead } from '@/types/domain';
 
 const DEAL_STAGES = ['Qualified', 'Meeting', 'Proposal', 'Negotiation', 'Won', 'Lost'] as const;
+const PROPOSAL_STATUSES = ['draft', 'sent', 'accepted', 'declined'] as const;
 
 export default function DealsPage() {
   const { firebaseConfigured, user } = useAuth();
@@ -53,21 +54,21 @@ export default function DealsPage() {
       if (dRes.ok) {
         const dList = dd?.deals || [];
         setDeals(dList);
-        if (!proposalDealId && dList[0]) setProposalDealId(dList[0].id);
+        if (dList[0]) setProposalDealId((prev) => prev || dList[0].id);
       } else if (dErr) {
         toast({ title: 'Failed to load deals', description: dErr, variant: 'error' });
       }
       if (lRes.ok) {
         const lList = ld?.leads || [];
         setLeads(lList);
-        if (!leadId && lList[0]) setLeadId(lList[0].id);
+        if (lList[0]) setLeadId((prev) => prev || lList[0].id);
       }
     } catch (err) {
       toast({ title: 'Failed to load deals', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, leadId, proposalDealId, toast]);
+  }, [firebaseConfigured, user, toast]);
 
   useEffect(() => {
     void loadAll();
@@ -162,6 +163,42 @@ export default function DealsPage() {
       }
     } catch (err) {
       toast({ title: 'Failed to log proposal', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
+    }
+  };
+
+  const handleProposalStatusChange = async (proposalId: string, nextStatus: string) => {
+    try {
+      const res = await apiFetch(`/api/proposals/${proposalId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Proposal status updated', variant: 'info' });
+        loadAll();
+      } else {
+        toast({ title: 'Failed to update proposal', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Failed to update proposal', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
+    }
+  };
+
+  const handleDeleteProposal = async (proposalId: string) => {
+    try {
+      const res = await apiFetch(`/api/proposals/${proposalId}`, {
+        method: 'DELETE',
+      });
+      const { errorMessage } = await readApiJson(res);
+      if (res.ok) {
+        toast({ title: 'Proposal deleted', variant: 'info' });
+        loadAll();
+      } else {
+        toast({ title: 'Failed to delete proposal', description: errorMessage || undefined, variant: 'error' });
+      }
+    } catch (err) {
+      toast({ title: 'Failed to delete proposal', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     }
   };
 
@@ -342,9 +379,35 @@ export default function DealsPage() {
                 {d.proposals && d.proposals.length > 0 && (
                   <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
                     {d.proposals.map((p) => (
-                      <Badge key={p.id} variant="secondary">
-                        {p.title} (${Number(p.amount).toLocaleString()}) · {p.status}
-                      </Badge>
+                      <div
+                        key={p.id}
+                        className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="font-medium text-slate-800">
+                          {p.title} (${Number(p.amount).toLocaleString()})
+                        </span>
+                        <Select
+                          value={p.status}
+                          onChange={(e) => handleProposalStatusChange(p.id, e.target.value)}
+                          className="h-7 text-xs w-28"
+                          aria-label={`Status for ${p.title}`}
+                        >
+                          {PROPOSAL_STATUSES.map((pst) => (
+                            <option key={pst} value={pst}>
+                              {pst}
+                            </option>
+                          ))}
+                        </Select>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="h-7 w-7 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
+                          onClick={() => handleDeleteProposal(p.id)}
+                          title="Delete proposal"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
                     ))}
                   </div>
                 )}

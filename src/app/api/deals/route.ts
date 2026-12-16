@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { dealCreateSchema } from '@/lib/validation/schemas';
 import type { Deal, Lead, Proposal } from '@/types/domain';
 
@@ -45,7 +45,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ deals: enriched });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load deals.', 500);
+    return handleApiError('GET /api/deals', err, 'Failed to load deals.');
   }
 }
 
@@ -89,6 +89,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ deal }, { status: 201 });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to create deal.', 500);
+    return handleApiError('POST /api/deals', err, 'Failed to create deal.');
   }
 }

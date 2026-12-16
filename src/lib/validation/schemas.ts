@@ -187,6 +187,13 @@ export const proposalCreateSchema = z.object({
   document_url: z.string().trim().max(500).optional().nullable(),
 });
 
+export const proposalUpdateSchema = z.object({
+  title: z.string().trim().min(2).max(200).optional(),
+  amount: z.coerce.number().min(0).optional(),
+  status: z.enum(['draft', 'sent', 'accepted', 'declined']).optional(),
+  document_url: z.string().trim().max(500).optional().nullable(),
+});
+
 export const profileUpdateSchema = z.object({
   display_name: z.string().trim().min(1).max(120),
   organisation_name: z.string().trim().min(2).max(120).optional(),

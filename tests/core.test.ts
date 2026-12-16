@@ -19,11 +19,18 @@ import {
   validatePublicHttpUrl,
 } from '../src/lib/utils/normalization';
 import {
+  cascadeDeleteDeal,
+} from '../src/lib/server/cascadeDelete';
+import {
+  handleApiError,
+} from '../src/lib/server/apiHelpers';
+import {
   campaignCreateSchema,
   leadUpdateSchema,
   manualActivitySchema,
   pitchGenerateSchema,
   pitchUpdateSchema,
+  proposalUpdateSchema,
 } from '../src/lib/validation/schemas';
 import type { Campaign, Lead, WebsiteAudit } from '../src/types/domain';
 
@@ -365,5 +372,51 @@ test('Firestore REST field encoding and decoding round-trips nested payloads and
     }).success,
     true
   );
+});
+
+test('proposalUpdateSchema, handleApiError, and cascadeDeleteDeal work reliably', async () => {
+  assert.equal(proposalUpdateSchema.safeParse({ status: 'accepted', amount: 4500 }).success, true);
+  assert.equal(proposalUpdateSchema.safeParse({ status: 'invalid' }).success, false);
+
+  const errWithStatus = Object.assign(new Error('PERMISSION_DENIED'), { status: 403 });
+  const originalConsoleError = console.error;
+  console.error = () => {};
+  try {
+    const res403 = handleApiError('TEST_ROUTE', errWithStatus, 'Fallback', 500);
+    assert.equal(res403.status, 403);
+    const json403 = (await res403.json()) as { error: string };
+    assert.equal(json403.error, 'PERMISSION_DENIED');
+
+    const res400 = handleApiError('TEST_ROUTE', new Error('Bad input'), 'Fallback', 400);
+    assert.equal(res400.status, 400);
+  } finally {
+    console.error = originalConsoleError;
+  }
+
+  const deletedCalls: Array<{ collection: string; ids?: string[]; id?: string }> = [];
+  const fakeDb = {
+    async listByOrg(collection: string) {
+      if (collection === 'proposals') {
+        return [{ id: 'prop-1' }, { id: 'prop-2' }];
+      }
+      return [];
+    },
+    async batchCommit(writes: Array<{ collection: string; id: string }>) {
+      deletedCalls.push({
+        collection: writes[0]?.collection || '',
+        ids: writes.map((w) => w.id),
+      });
+    },
+    async deleteDoc(collection: string, id: string) {
+      deletedCalls.push({ collection, id });
+    },
+  };
+
+  await cascadeDeleteDeal(fakeDb as never, 'org-1', 'deal-1');
+  assert.deepEqual(deletedCalls, [
+    { collection: 'proposals', id: 'prop-1' },
+    { collection: 'proposals', id: 'prop-2' },
+    { collection: 'deals', id: 'deal-1' },
+  ]);
 });
 

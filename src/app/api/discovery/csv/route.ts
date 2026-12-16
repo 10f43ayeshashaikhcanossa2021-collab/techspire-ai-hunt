@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { inferColumnMapping, parseAndValidateCsv } from '@/lib/providers/CsvImportProvider';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { DiscoveryService } from '@/lib/services/DiscoveryService';
 import { csvImportCommitSchema } from '@/lib/validation/schemas';
 import type { Campaign } from '@/types/domain';
@@ -39,10 +39,7 @@ export async function POST(request: Request) {
         },
       });
     } catch (err) {
-      return apiError(
-        err instanceof Error ? err.message : 'CSV preview failed.',
-        400
-      );
+      return handleApiError('POST /api/discovery/csv (preview)', err, 'CSV preview failed.', 400);
     }
   }
 
@@ -58,9 +55,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ summary });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'CSV import failed.',
-      400
-    );
+    return handleApiError('POST /api/discovery/csv', err, 'CSV import failed.', 400);
   }
 }

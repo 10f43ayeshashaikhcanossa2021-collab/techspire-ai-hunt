@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { DiscoveryService } from '@/lib/services/DiscoveryService';
 import { discoveryRunSchema } from '@/lib/validation/schemas';
 
@@ -24,9 +24,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ summary });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Discovery run failed.',
-      400
-    );
+    return handleApiError('POST /api/discovery/run', err, 'Discovery run failed.', 400);
   }
 }

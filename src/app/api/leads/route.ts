@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import {
   normalizeDomain,
   normalizePhone,
@@ -110,7 +110,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ leads: enriched });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load leads.', 500);
+    return handleApiError('GET /api/leads', err, 'Failed to load leads.');
   }
 }
 
@@ -218,6 +218,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ lead }, { status: 201 });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to save lead.', 500);
+    return handleApiError('POST /api/leads', err, 'Failed to save lead.');
   }
 }

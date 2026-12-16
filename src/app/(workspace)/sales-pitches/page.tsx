@@ -65,8 +65,8 @@ function SalesPitchesInner() {
       if (lRes.ok) {
         const lList = lData?.leads || [];
         setLeads(lList);
-        if (!selectedLeadId && lList[0]) {
-          setSelectedLeadId(lList[0].id);
+        if (lList[0]) {
+          setSelectedLeadId((prev) => prev || lList[0].id);
         }
       } else if (errorMessage) {
         toast({ title: 'Failed to load leads', description: errorMessage, variant: 'error' });
@@ -76,7 +76,7 @@ function SalesPitchesInner() {
     } finally {
       setLoading(false);
     }
-  }, [firebaseConfigured, user, selectedLeadId, toast]);
+  }, [firebaseConfigured, user, toast]);
 
   useEffect(() => {
     void loadLeadsAndPitches();
@@ -214,29 +214,37 @@ function SalesPitchesInner() {
     setTimeout(() => setCopiedId(null), 2500);
 
     // Record manual copy event in CRM without sending any automated message
-    const res = await apiFetch(`/api/pitches/${currentPitch.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        subject_line: subjectLine,
-        pitch_text: pitchText,
-        record_copy: true,
-      }),
-    });
+    try {
+      const res = await apiFetch(`/api/pitches/${currentPitch.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject_line: subjectLine,
+          pitch_text: pitchText,
+          record_copy: true,
+        }),
+      });
 
-    const { errorMessage } = await readApiJson(res);
-    if (!res.ok) {
-      toast({ title: 'Copied locally, but failed to log copy count', description: errorMessage || undefined, variant: 'error' });
-      return;
+      const { errorMessage } = await readApiJson(res);
+      if (!res.ok) {
+        toast({ title: 'Copied locally, but failed to log copy count', description: errorMessage || undefined, variant: 'error' });
+        return;
+      }
+
+      setIsDirty(false);
+      toast({
+        title: 'Pitch copied to clipboard',
+        description: 'Copied locally for your manual contact. No automated message was sent.',
+        variant: 'success',
+      });
+      await loadPitchesForLead();
+    } catch (err) {
+      toast({
+        title: 'Copied locally, but failed to log copy count',
+        description: err instanceof Error ? err.message : 'Network error.',
+        variant: 'error',
+      });
     }
-
-    setIsDirty(false);
-    toast({
-      title: 'Pitch copied to clipboard',
-      description: 'Copied locally for your manual contact. No automated message was sent.',
-      variant: 'success',
-    });
-    await loadPitchesForLead();
   };
 
   const selectedLead = leads.find((l) => l.id === selectedLeadId) || null;

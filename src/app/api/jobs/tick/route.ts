@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { ServerAuthContext } from '@/lib/firebase/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { DiscoveryService } from '@/lib/services/DiscoveryService';
 import { GeminiAnalysisService } from '@/lib/services/GeminiAnalysisService';
 import { JobRunnerService } from '@/lib/services/JobRunnerService';
@@ -187,7 +187,7 @@ export async function GET(request: Request) {
         processed,
       });
     } catch (err) {
-      return apiError(err instanceof Error ? err.message : 'Job tick failed.', 500);
+      return handleApiError('GET /api/jobs/tick', err, 'Job tick failed.');
     }
   }
 
@@ -215,6 +215,6 @@ export async function POST(request: Request) {
       processed,
     });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Job tick failed.', 500);
+    return handleApiError('POST /api/jobs/tick', err, 'Job tick failed.');
   }
 }

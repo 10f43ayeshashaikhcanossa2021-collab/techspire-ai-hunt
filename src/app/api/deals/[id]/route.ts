@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { cascadeDeleteDeal } from '@/lib/server/cascadeDelete';
 import { dealUpdateSchema } from '@/lib/validation/schemas';
 import type { Deal } from '@/types/domain';
 
@@ -33,7 +34,7 @@ export async function PATCH(
     const deal = await db.patchDoc<Deal>('deals', id, allowedUpdates);
     return NextResponse.json({ deal });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to update deal.', 500);
+    return handleApiError('PATCH /api/deals/[id]', err, 'Failed to update deal.');
   }
 }
 
@@ -53,9 +54,9 @@ export async function DELETE(
       return apiError('Deal not found.', 404);
     }
 
-    await db.deleteDoc('deals', id);
+    await cascadeDeleteDeal(db, organisationId, id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to delete deal.', 500);
+    return handleApiError('DELETE /api/deals/[id]', err, 'Failed to delete deal.');
   }
 }

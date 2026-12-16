@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import type { DuplicateDecision } from '@/types/domain';
 
 export async function GET(request: Request) {
@@ -17,6 +17,6 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ decisions: decisions.slice(0, 50) });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load duplicates.', 500);
+    return handleApiError('GET /api/leads/duplicates', err, 'Failed to load duplicates.');
   }
 }

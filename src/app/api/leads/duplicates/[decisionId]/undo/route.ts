@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { DeduplicationService } from '@/lib/services/DeduplicationService';
 
 export async function POST(
@@ -19,8 +19,10 @@ export async function POST(
     );
     return NextResponse.json(result);
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Failed to undo duplicate merge.',
+    return handleApiError(
+      'POST /api/leads/duplicates/[decisionId]/undo',
+      err,
+      'Failed to undo duplicate merge.',
       400
     );
   }

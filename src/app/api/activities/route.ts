@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { MANUAL_ACTIVITY_OPTIONS } from '@/lib/constants';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { manualActivitySchema } from '@/lib/validation/schemas';
 import type { Activity, Lead } from '@/types/domain';
 
@@ -23,7 +23,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ activities: activities.slice(0, 50) });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load activities.', 500);
+    return handleApiError('GET /api/activities', err, 'Failed to load activities.');
   }
 }
 
@@ -76,9 +76,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ activity }, { status: 201 });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Failed to record manual activity.',
-      500
-    );
+    return handleApiError('POST /api/activities', err, 'Failed to record manual activity.');
   }
 }

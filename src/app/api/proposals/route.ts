@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { proposalCreateSchema } from '@/lib/validation/schemas';
 import type { Deal, Proposal } from '@/types/domain';
 
@@ -18,7 +18,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({ proposals });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load proposals.', 500);
+    return handleApiError('GET /api/proposals', err, 'Failed to load proposals.');
   }
 }
 
@@ -45,6 +45,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ proposal }, { status: 201 });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to save proposal.', 500);
+    return handleApiError('POST /api/proposals', err, 'Failed to save proposal.');
   }
 }

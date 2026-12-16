@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { cascadeDeleteLead } from '@/lib/server/cascadeDelete';
 import { leadUpdateSchema } from '@/lib/validation/schemas';
 import type {
@@ -99,7 +99,7 @@ export async function GET(
       activities: activities.slice(0, 25),
     });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load lead.', 500);
+    return handleApiError('GET /api/leads/[id]', err, 'Failed to load lead.');
   }
 }
 
@@ -147,7 +147,7 @@ export async function PATCH(
 
     return NextResponse.json({ lead });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to update lead.', 500);
+    return handleApiError('PATCH /api/leads/[id]', err, 'Failed to update lead.');
   }
 }
 
@@ -170,6 +170,6 @@ export async function DELETE(
     await cascadeDeleteLead(db, organisationId, id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to delete lead.', 500);
+    return handleApiError('DELETE /api/leads/[id]', err, 'Failed to delete lead.');
   }
 }

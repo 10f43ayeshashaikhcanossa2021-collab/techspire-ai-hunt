@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { PitchGenerationService } from '@/lib/services/PitchGenerationService';
 import { pitchUpdateSchema } from '@/lib/validation/schemas';
 import type { SalesPitch } from '@/types/domain';
@@ -29,10 +29,7 @@ export async function PATCH(
     });
     return NextResponse.json({ pitch });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Failed to update pitch.',
-      400
-    );
+    return handleApiError('PATCH /api/pitches/[id]', err, 'Failed to update pitch.', 400);
   }
 }
 
@@ -55,6 +52,6 @@ export async function DELETE(
     await db.deleteDoc('pitch_drafts', id);
     return NextResponse.json({ deleted: true });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to delete pitch.', 500);
+    return handleApiError('DELETE /api/pitches/[id]', err, 'Failed to delete pitch.');
   }
 }

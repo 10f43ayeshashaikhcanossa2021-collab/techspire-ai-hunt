@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
 import { profileUpdateSchema } from '@/lib/validation/schemas';
 import type { Organisation, Profile } from '@/types/domain';
 
@@ -21,7 +21,7 @@ export async function GET(request: Request) {
       organisation,
     });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to load profile.', 500);
+    return handleApiError('GET /api/profile', err, 'Failed to load profile.');
   }
 }
 
@@ -61,6 +61,6 @@ export async function PATCH(request: Request) {
 
     return NextResponse.json({ profile, organisation });
   } catch (err) {
-    return apiError(err instanceof Error ? err.message : 'Failed to update profile.', 500);
+    return handleApiError('PATCH /api/profile', err, 'Failed to update profile.');
   }
 }

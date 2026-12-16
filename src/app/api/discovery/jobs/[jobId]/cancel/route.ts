@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { apiError, requireApiAuth } from '@/lib/server/apiHelpers';
+import { handleApiError, requireApiAuth } from '@/lib/server/apiHelpers';
 import { JobRunnerService } from '@/lib/services/JobRunnerService';
 
 export async function POST(
@@ -15,9 +15,6 @@ export async function POST(
     await runner.cancelJob(authRes.auth.organisationId, jobId);
     return NextResponse.json({ cancelled: true });
   } catch (err) {
-    return apiError(
-      err instanceof Error ? err.message : 'Failed to cancel job.',
-      500
-    );
+    return handleApiError('POST /api/discovery/jobs/[jobId]/cancel', err, 'Failed to cancel job.');
   }
 }

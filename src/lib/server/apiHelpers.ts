@@ -68,13 +68,14 @@ export function apiError(message: string, status = 400, code?: string) {
 export function handleApiError(
   routeLabel: string,
   err: unknown,
-  fallbackMessage = 'Internal server error.'
+  fallbackMessage = 'Internal server error.',
+  defaultStatus = 500
 ) {
   const errStatus = (err as { status?: number })?.status;
   const status =
     typeof errStatus === 'number' && errStatus >= 400 && errStatus < 600
       ? errStatus
-      : 500;
+      : defaultStatus;
   const message = err instanceof Error && err.message ? err.message : fallbackMessage;
   console.error(`[API ${routeLabel}]`, { status, message });
   return apiError(message, status);
