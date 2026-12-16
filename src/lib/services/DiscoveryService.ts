@@ -25,6 +25,18 @@ export interface DiscoveryRunSummary {
   phoneNoticeCount: number;
   savedLeadIds: string[];
   invalidCsvRows?: CsvRowError[];
+  message?: string;
+  diagnosticDetails?: {
+    usedMirror?: string;
+    queryDurationMs?: number;
+    campaignId: string;
+    location: string;
+    category: string;
+    rawDiscovered: number;
+    filteredByRules: number;
+    saved: number;
+    duplicates: number;
+  };
 }
 
 interface SourceEvidenceDoc {
@@ -373,6 +385,26 @@ export class DiscoveryService {
 
       const updatedJob = await this.db.getDoc<DiscoveryJob>('research_jobs', job.id);
 
+      let message = '';
+      if (result.records.length === 0) {
+        message = `No matching businesses found in "${location}" for category "${category}". Try widening your search location or removing restrictive keywords.`;
+      } else if (kept.length === 0) {
+        message = `Found ${result.records.length} businesses, but all were filtered out by campaign rules (website required: ${Boolean(campaign.website_available_only)}, phone required: ${Boolean(campaign.phone_available_only)}${campaign.locality_filter ? `, locality filter: "${campaign.locality_filter}"` : ''}).`;
+      } else if (persisted.savedCount === 0 && persisted.duplicateCount > 0) {
+        message = `Found ${result.records.length} business(es), but all were already present in your saved leads (${persisted.duplicateCount} duplicate(s) skipped).`;
+      } else {
+        message = `Successfully discovered ${result.records.length} business(es) and saved ${persisted.savedCount} new lead(s) to campaign "${campaign.name}" (${persisted.duplicateCount} duplicate(s) skipped).`;
+      }
+
+      console.log(`[DiscoveryService] Completed runOverpassDiscovery:`, {
+        campaignId: campaign.id,
+        savedCount: persisted.savedCount,
+        discoveredCount: result.records.length,
+        duplicateCount: persisted.duplicateCount,
+        filteredOutCount: filteredOut,
+        usedMirror: result.metadata.usedMirror,
+      });
+
       return {
         job: updatedJob || job,
         providerName: result.providerName,
@@ -383,6 +415,18 @@ export class DiscoveryService {
         duplicateCount: persisted.duplicateCount,
         phoneNoticeCount: persisted.phoneNoticeCount,
         savedLeadIds: persisted.savedLeadIds,
+        message,
+        diagnosticDetails: {
+          usedMirror: result.metadata.usedMirror,
+          queryDurationMs: result.metadata.queryDurationMs,
+          campaignId: campaign.id,
+          location,
+          category,
+          rawDiscovered: result.records.length,
+          filteredByRules: filteredOut,
+          saved: persisted.savedCount,
+          duplicates: persisted.duplicateCount,
+        },
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Discovery run failed.';

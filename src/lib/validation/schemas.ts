@@ -10,7 +10,8 @@ export const campaignCreateSchema = z.object({
   keywords: z.string().trim().max(200).optional().default(''),
   services: z
     .array(z.string().trim().min(1))
-    .min(1, 'Select at least one TechSpire service'),
+    .min(1, 'Select at least one TechSpire service')
+    .max(15, 'Maximum 15 TechSpire services allowed'),
   max_records: z.coerce.number().int().min(1).max(500).default(50),
   website_available_only: z.boolean().optional().default(false),
   phone_available_only: z.boolean().optional().default(false),
@@ -28,10 +29,20 @@ export const campaignCreateSchema = z.object({
     .default('active'),
 });
 
+export const validEntityIdSchema = z
+  .string()
+  .trim()
+  .min(1, 'Valid ID is required')
+  .max(160, 'ID must not exceed 160 characters')
+  .regex(
+    /^[a-zA-Z0-9_\-]+$/,
+    'ID must contain only alphanumeric characters, underscores, or hyphens'
+  );
+
 export const campaignUpdateSchema = campaignCreateSchema.partial();
 
 export const discoveryRunSchema = z.object({
-  campaign_id: z.string().uuid('Valid campaign ID is required'),
+  campaign_id: validEntityIdSchema,
   location_override: z.string().trim().max(160).optional(),
   category_override: z.string().trim().max(100).optional(),
   keywords_override: z.string().trim().max(200).optional(),
@@ -54,14 +65,14 @@ export const csvRowInputSchema = z.object({
 });
 
 export const csvImportCommitSchema = z.object({
-  campaign_id: z.string().uuid('Valid campaign ID is required'),
+  campaign_id: validEntityIdSchema,
   csv_text: z.string().min(1, 'CSV content is required').max(2_000_000),
   column_mapping: z.record(z.string(), z.string()).optional(),
   preview_only: z.boolean().optional().default(false),
 });
 
 export const leadCreateSchema = z.object({
-  campaign_id: z.string().uuid(),
+  campaign_id: validEntityIdSchema,
   business_name: z.string().trim().min(1).max(200),
   category: z.string().trim().min(1).max(120),
   address: z.string().trim().max(300).optional().default(''),
@@ -122,7 +133,7 @@ export const aiAnalysisOutputSchema = z.object({
 });
 
 export const pitchGenerateSchema = z.object({
-  lead_id: z.string().uuid('Valid lead ID is required'),
+  lead_id: validEntityIdSchema,
   styles: z
     .array(z.enum(['short', 'professional', 'friendly']))
     .min(1)
@@ -138,7 +149,7 @@ export const pitchUpdateSchema = z.object({
 });
 
 export const manualActivitySchema = z.object({
-  lead_id: z.string().uuid(),
+  lead_id: validEntityIdSchema,
   activity_type: z.enum([
     'pitch_copied',
     'contacted_manually',
@@ -156,7 +167,7 @@ export const manualActivitySchema = z.object({
 });
 
 export const followupCreateSchema = z.object({
-  lead_id: z.string().uuid(),
+  lead_id: validEntityIdSchema,
   due_at: z.string().datetime(),
   notes: z.string().trim().max(1000).optional().default(''),
 });
@@ -168,7 +179,7 @@ export const followupUpdateSchema = z.object({
 });
 
 export const dealCreateSchema = z.object({
-  lead_id: z.string().uuid(),
+  lead_id: validEntityIdSchema,
   stage: z
     .enum(['Qualified', 'Meeting', 'Proposal', 'Negotiation', 'Won', 'Lost'])
     .default('Qualified'),
@@ -180,7 +191,7 @@ export const dealCreateSchema = z.object({
 export const dealUpdateSchema = dealCreateSchema.partial();
 
 export const proposalCreateSchema = z.object({
-  deal_id: z.string().uuid(),
+  deal_id: validEntityIdSchema,
   title: z.string().trim().min(2).max(200),
   amount: z.coerce.number().min(0).default(0),
   status: z.enum(['draft', 'sent', 'accepted', 'declined']).default('draft'),

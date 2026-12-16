@@ -15,6 +15,7 @@ export interface DiscoveryProviderResult {
     resolvedArea?: string;
     boundingBox?: [number, number, number, number];
     queryDurationMs: number;
+    usedMirror?: string;
   };
 }
 
