@@ -1,6 +1,8 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
 export interface AiUsageRecord {
   id: string;
   organisation_id: string;
@@ -22,6 +24,7 @@ export interface AiStructuredRequest {
   prompt: string;
   schema?: any;
   temperature?: number;
+  maxOutputTokens?: number;
   promptVersion?: string;
   callType: 'analysis' | 'pitch' | 'verifier';
   organisationId: string;
@@ -43,13 +46,116 @@ export interface AiProvider {
   generateStructured<T>(req: AiStructuredRequest): Promise<AiStructuredResult<T>>;
 }
 
+export interface GeminiInteractionsClient {
+  interactions: {
+    create(params: Record<string, unknown>): Promise<{
+      id?: string;
+      status?: string;
+      output_text?: string;
+      steps?: Array<{
+        type?: string;
+        content?: Array<{ type?: string; text?: string }>;
+      }>;
+      errors?: Array<{ message?: string; code?: string | number }>;
+      usage?: {
+        total_tokens?: number;
+        total_input_tokens?: number;
+        total_output_tokens?: number;
+      };
+    }>;
+  };
+}
+
 export const DAILY_ORG_AI_CALL_LIMIT = 100;
+
+export function getConfiguredGeminiModel(): string {
+  const configured = process.env.GEMINI_MODEL?.trim();
+  return configured && configured.length > 0 ? configured : DEFAULT_GEMINI_MODEL;
+}
+
+const GENAI_TYPE_MAP: Record<string, string> = {
+  [Type.OBJECT]: 'object',
+  [Type.ARRAY]: 'array',
+  [Type.STRING]: 'string',
+  [Type.NUMBER]: 'number',
+  [Type.INTEGER]: 'integer',
+  [Type.BOOLEAN]: 'boolean',
+  [Type.NULL]: 'null',
+};
+
+export function toJsonSchema(schema: unknown): Record<string, unknown> | undefined {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
+    return undefined;
+  }
+
+  const record = schema as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'type' && typeof value === 'string') {
+      out.type = GENAI_TYPE_MAP[value] || value.toLowerCase();
+    } else if (key === 'properties' && value && typeof value === 'object') {
+      const props: Record<string, unknown> = {};
+      for (const [propName, propVal] of Object.entries(value as Record<string, unknown>)) {
+        props[propName] = toJsonSchema(propVal) ?? propVal;
+      }
+      out.properties = props;
+    } else if (key === 'items' && value && typeof value === 'object') {
+      out.items = toJsonSchema(value) ?? value;
+    } else {
+      out[key] = value;
+    }
+  }
+
+  return out;
+}
+
+function extractInteractionText(interaction: {
+  output_text?: string;
+  steps?: Array<{
+    type?: string;
+    content?: Array<{ type?: string; text?: string }>;
+  }>;
+}): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text;
+  }
+
+  if (Array.isArray(interaction.steps)) {
+    const parts: string[] = [];
+    for (const step of interaction.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const block of step.content) {
+          if (block?.type === 'text' && typeof block.text === 'string') {
+            parts.push(block.text);
+          }
+        }
+      }
+    }
+    return parts.join('');
+  }
+
+  return '';
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
 
 export class GeminiAiProvider implements AiProvider {
   private readonly defaultModel: string;
+  private readonly clientFactory: (apiKey: string) => GeminiInteractionsClient;
 
-  constructor(private readonly db?: FirestoreRestClient) {
-    this.defaultModel = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  constructor(
+    private readonly db?: FirestoreRestClient,
+    clientFactory?: (apiKey: string) => GeminiInteractionsClient
+  ) {
+    this.defaultModel = getConfiguredGeminiModel();
+    this.clientFactory =
+      clientFactory ||
+      ((apiKey: string) => new GoogleGenAI({ apiKey }) as unknown as GeminiInteractionsClient);
   }
 
   async checkOrgAiLimit(organisationId: string): Promise<void> {
@@ -125,25 +231,39 @@ export class GeminiAiProvider implements AiProvider {
     const modelName = this.defaultModel;
     const promptVersion = req.promptVersion || 'v1.0';
     const startTime = Date.now();
-
-    const ai = new GoogleGenAI({ apiKey });
+    const jsonSchema = toJsonSchema(req.schema);
+    const ai = this.clientFactory(apiKey);
 
     // Transient error retry logic (max 1 retry)
     let lastError: Error | null = null;
-    let response: any = null;
+    let interaction: Awaited<ReturnType<GeminiInteractionsClient['interactions']['create']>> | null =
+      null;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        response = await ai.models.generateContent({
+        interaction = await ai.interactions.create({
           model: modelName,
-          contents: req.prompt,
-          config: {
-            systemInstruction: req.systemInstruction,
+          input: req.prompt,
+          system_instruction: req.systemInstruction,
+          store: false,
+          generation_config: {
             temperature: req.temperature ?? 0.2,
-            responseMimeType: 'application/json',
-            ...(req.schema ? { responseSchema: req.schema } : {}),
+            max_output_tokens: req.maxOutputTokens ?? 2048,
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            ...(jsonSchema ? { schema: jsonSchema } : {}),
           },
         });
+
+        if (interaction?.status === 'failed' || (interaction?.errors && interaction.errors.length > 0)) {
+          const faultMsg =
+            interaction.errors?.map((e) => e.message).filter(Boolean).join('; ') ||
+            `Gemini interaction failed with status "${interaction?.status}"`;
+          throw new Error(faultMsg);
+        }
+
         lastError = null;
         break;
       } catch (err) {
@@ -161,7 +281,7 @@ export class GeminiAiProvider implements AiProvider {
 
     const latencyMs = Date.now() - startTime;
 
-    if (lastError || !response) {
+    if (lastError || !interaction) {
       await this.logAiUsage({
         organisationId: req.organisationId,
         actorId: req.actorId,
@@ -177,14 +297,15 @@ export class GeminiAiProvider implements AiProvider {
       throw lastError || new Error('Empty response from AI provider.');
     }
 
-    const rawText = response.text || '';
+    const rawText = extractInteractionText(interaction);
     const tokensUsed =
-      response.usageMetadata?.totalTokenCount ||
-      (response.usageMetadata?.promptTokenCount || 0) + (response.usageMetadata?.candidatesTokenCount || 0);
+      interaction.usage?.total_tokens ||
+      (interaction.usage?.total_input_tokens || 0) +
+        (interaction.usage?.total_output_tokens || 0);
 
     let parsedData: T;
     try {
-      parsedData = JSON.parse(rawText) as T;
+      parsedData = JSON.parse(stripJsonCodeFences(rawText)) as T;
     } catch (parseErr) {
       await this.logAiUsage({
         organisationId: req.organisationId,

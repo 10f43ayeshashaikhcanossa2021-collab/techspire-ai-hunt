@@ -46,7 +46,7 @@ NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 
 GEMINI_API_KEY=
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 OVERPASS_API_URL=https://overpass-api.de/api/interpreter
 NOMINATIM_USER_AGENT=TechSpireAISalesHunter/1.0
 CRAWLER_USER_AGENT=TechSpireBot/1.0 (+https://techspire.example/bot; contact@techspire.example)
