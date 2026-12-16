@@ -22,6 +22,8 @@ test('firestore.rules enforces global default deny and zero-trust invariants', (
   assert.match(rules, /existing\(\)\.decision == 'merged'/);
   assert.match(rules, /match \/users\/\{userId\}[\s\S]*allow list: if false;/);
   assert.match(rules, /match \/profiles\/\{profileId\}[\s\S]*profileId == request\.auth\.uid/);
+  assert.match(rules, /match \/organisations\/\{organisationId\}[\s\S]*organisationId == \('org_' \+ request\.auth\.uid\)[\s\S]*resource == null/);
+  assert.match(rules, /match \/memberships\/\{membershipId\}[\s\S]*resource == null && membershipId == \('org_' \+ request\.auth\.uid \+ '_' \+ request\.auth\.uid\)/);
   assert.match(rules, /match \/campaigns\/\{campaignId\}[\s\S]*isOrgMember\(existing\(\)\.organisation_id\)/);
 });
 

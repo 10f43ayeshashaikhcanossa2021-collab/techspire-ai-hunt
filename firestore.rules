@@ -432,7 +432,7 @@ service cloud.firestore {
 
     // Profiles (owner read/update; org members can read teammate profiles in same org)
     match /profiles/{profileId} {
-      allow get: if isSignedIn() && isValidId(profileId) && (profileId == request.auth.uid || isOrgMember(existing().organisation_id));
+      allow get: if isSignedIn() && isValidId(profileId) && (profileId == request.auth.uid || (resource != null && isOrgMember(existing().organisation_id)));
       allow list: if isSignedIn() && isOrgMember(existing().organisation_id);
       allow create: if isVerifiedUser()
         && isValidId(profileId)
@@ -461,7 +461,12 @@ service cloud.firestore {
 
     // Organisations
     match /organisations/{organisationId} {
-      allow get: if isSignedIn() && isValidId(organisationId) && isOrgMember(organisationId);
+      allow get: if isSignedIn()
+        && isValidId(organisationId)
+        && (
+          isOrgMember(organisationId)
+          || (organisationId == ('org_' + request.auth.uid) && (resource == null || existing().owner_id == request.auth.uid))
+        );
       allow list: if isSignedIn() && isOrgMember(existing().id);
       allow create: if isVerifiedUser()
         && isValidId(organisationId)
@@ -486,7 +491,12 @@ service cloud.firestore {
 
     // Memberships
     match /memberships/{membershipId} {
-      allow get: if isSignedIn() && isValidId(membershipId) && (existing().user_id == request.auth.uid || isOrgMember(existing().organisation_id));
+      allow get: if isSignedIn()
+        && isValidId(membershipId)
+        && (
+          (resource == null && membershipId == ('org_' + request.auth.uid + '_' + request.auth.uid))
+          || (resource != null && (existing().user_id == request.auth.uid || isOrgMember(existing().organisation_id)))
+        );
       allow list: if isSignedIn() && (existing().user_id == request.auth.uid || isOrgMember(existing().organisation_id));
       allow create: if isVerifiedUser()
         && isValidId(membershipId)

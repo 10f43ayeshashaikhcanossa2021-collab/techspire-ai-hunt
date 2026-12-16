@@ -98,12 +98,9 @@ async function runEnsureUserWorkspace(
   if (auth) {
     await auth.authStateReady();
   }
-  await user.getIdToken();
+  const idToken = await user.getIdToken();
 
-  const orgId = `org_${user.uid}`;
-  const membershipId = `${orgId}_${user.uid}`;
-  const orgRef = doc(db, 'organisations', orgId);
-  const membershipRef = doc(db, 'memberships', membershipId);
+  const personalOrgId = `org_${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const profileRef = doc(db, 'profiles', user.uid);
   const nowIso = new Date().toISOString();
@@ -141,31 +138,25 @@ async function runEnsureUserWorkspace(
   const fallbackResult = {
     profile: {
       id: user.uid,
-      organisation_id: orgId,
+      organisation_id: personalOrgId,
       display_name: fallbackDisplayName || 'Founder',
       role: 'owner' as const,
       created_at: nowIso,
       updated_at: nowIso,
     },
     organisation: {
-      id: orgId,
+      id: personalOrgId,
       name: safeOrgName,
       created_at: nowIso,
     },
   };
 
   const readExisting = async () => {
-    const [existingProfileSnap, existingOrgSnap] = await Promise.all([
-      getDoc(profileRef),
-      getDoc(orgRef),
-    ]);
+    const existingProfileSnap = await getDoc(profileRef);
     if (!existingProfileSnap.exists()) return null;
     const pData = existingProfileSnap.data();
-    const orgIdFromProfile = (pData.organisation_id as string) || orgId;
-    const resolvedOrgSnap =
-      orgIdFromProfile === orgId
-        ? existingOrgSnap
-        : await getDoc(doc(db, 'organisations', orgIdFromProfile));
+    const orgIdFromProfile = (pData.organisation_id as string) || personalOrgId;
+    const resolvedOrgSnap = await getDoc(doc(db, 'organisations', orgIdFromProfile));
     const orgData = resolvedOrgSnap.exists() ? resolvedOrgSnap.data() : null;
 
     return {
@@ -187,17 +178,71 @@ async function runEnsureUserWorkspace(
     };
   };
 
+  const bootstrapViaServerApi = async (): Promise<{
+    profile: Profile | null;
+    organisation: Organisation | null;
+  } | null> => {
+    if (typeof window === 'undefined' || !idToken) return null;
+    const res = await fetch('/api/profile', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${idToken}` },
+      cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const payload = (await res.json().catch(() => null)) as {
+      profile?: Profile | null;
+      organisation?: Organisation | null;
+    } | null;
+    if (payload?.profile?.organisation_id) {
+      return {
+        profile: payload.profile,
+        organisation: payload.organisation || fallbackResult.organisation,
+      };
+    }
+    return null;
+  };
+
   try {
-    const [orgSnap, membershipSnap, userSnap, profileSnap] = await Promise.all([
-      getDoc(orgRef),
-      getDoc(membershipRef),
-      getDoc(userRef),
+    // Always read user-owned docs first so rules never require isOrgMember() up front
+    const [profileSnap, userSnap] = await Promise.all([
       getDoc(profileRef),
+      getDoc(userRef),
+    ]);
+
+    const profileData = profileSnap.exists() ? profileSnap.data() : null;
+    const userData = userSnap.exists() ? userSnap.data() : null;
+    const targetOrgId =
+      (profileData?.organisation_id as string) ||
+      (userData?.organisation_id as string) ||
+      personalOrgId;
+    const targetMembershipId = `${targetOrgId}_${user.uid}`;
+    const orgRef = doc(db, 'organisations', targetOrgId);
+    const membershipRef = doc(db, 'memberships', targetMembershipId);
+
+    const safeCheckExists = async (ref: ReturnType<typeof doc>) => {
+      try {
+        const snap = await getDoc(ref);
+        return { exists: snap.exists(), blocked: false };
+      } catch (err) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code: unknown }).code)
+            : '';
+        if (code === 'permission-denied') {
+          return { exists: false, blocked: true };
+        }
+        throw err;
+      }
+    };
+
+    const [orgCheck, membershipCheck] = await Promise.all([
+      safeCheckExists(orgRef),
+      safeCheckExists(membershipRef),
     ]);
 
     if (
-      orgSnap.exists() &&
-      membershipSnap.exists() &&
+      orgCheck.exists &&
+      membershipCheck.exists &&
       userSnap.exists() &&
       profileSnap.exists()
     ) {
@@ -205,13 +250,21 @@ async function runEnsureUserWorkspace(
       if (existing) return existing;
     }
 
+    if (targetOrgId !== personalOrgId) {
+      const serverWs = await bootstrapViaServerApi().catch(() => null);
+      if (serverWs) return serverWs;
+      const existing = await readExisting().catch(() => null);
+      if (existing) return existing;
+      throw new Error('Workspace membership for this organisation is missing.');
+    }
+
     const email = (user.email || `${user.uid}@users.local`).slice(0, 254);
     const batch = writeBatch(db);
     let writeCount = 0;
 
-    if (!orgSnap.exists()) {
+    if (!orgCheck.exists) {
       batch.set(orgRef, {
-        id: orgId,
+        id: targetOrgId,
         name: safeOrgName,
         owner_id: user.uid,
         created_at: serverTimestamp(),
@@ -220,10 +273,10 @@ async function runEnsureUserWorkspace(
       writeCount++;
     }
 
-    if (!membershipSnap.exists()) {
+    if (!membershipCheck.exists) {
       batch.set(membershipRef, {
-        id: membershipId,
-        organisation_id: orgId,
+        id: targetMembershipId,
+        organisation_id: targetOrgId,
         user_id: user.uid,
         role: 'owner',
         status: 'active',
@@ -238,7 +291,7 @@ async function runEnsureUserWorkspace(
         uid: user.uid,
         email,
         display_name: fallbackDisplayName || 'Founder',
-        organisation_id: orgId,
+        organisation_id: targetOrgId,
         role: 'owner',
         created_at: serverTimestamp(),
         updated_at: serverTimestamp(),
@@ -250,7 +303,7 @@ async function runEnsureUserWorkspace(
       batch.set(profileRef, {
         id: user.uid,
         uid: user.uid,
-        organisation_id: orgId,
+        organisation_id: targetOrgId,
         display_name: fallbackDisplayName || 'Founder',
         role: 'owner',
         created_at: serverTimestamp(),
@@ -281,6 +334,20 @@ async function runEnsureUserWorkspace(
     if (code === 'already-exists') {
       const existing = await readExisting().catch(() => null);
       if (existing) return existing;
+    }
+
+    if (code === 'permission-denied') {
+      const serverWs = await bootstrapViaServerApi().catch(() => null);
+      if (serverWs) {
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.removeItem(`techspire_pending_org_name:${user.uid}`);
+          } catch {
+            // ignore storage errors
+          }
+        }
+        return serverWs;
+      }
     }
 
     if (code === 'unavailable') {

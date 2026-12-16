@@ -20,10 +20,28 @@ export async function apiFetch(
     }
   }
 
-  return fetch(input, {
+  const response = await fetch(input, {
     ...init,
     headers,
   });
+
+  if (response.status === 401 && auth?.currentUser && !init.signal?.aborted) {
+    try {
+      const freshToken = await auth.currentUser.getIdToken(true);
+      if (freshToken && freshToken !== headers.get('Authorization')?.replace(/^Bearer\s+/i, '')) {
+        const retryHeaders = new Headers(init.headers);
+        retryHeaders.set('Authorization', `Bearer ${freshToken}`);
+        return fetch(input, {
+          ...init,
+          headers: retryHeaders,
+        });
+      }
+    } catch {
+      // Return original 401 response if forced token refresh fails
+    }
+  }
+
+  return response;
 }
 
 export async function readApiJson<T = Record<string, unknown>>(
