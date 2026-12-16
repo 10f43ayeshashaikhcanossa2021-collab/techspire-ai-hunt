@@ -463,12 +463,15 @@ function FindLeadsInner() {
                   <CheckCircle2 className="w-5 h-5" />
                   Discovery Run Completed ({summary.providerName})
                 </div>
+                {summary.message && (
+                  <p className="text-xs text-slate-700">{summary.message}</p>
+                )}
                 {summary.resolvedArea && (
                   <p className="text-xs text-slate-600">
                     Resolved Geocoded Area: <strong>{summary.resolvedArea}</strong>
                   </p>
                 )}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
                   <div className="rounded-lg bg-white border border-slate-200 p-3">
                     <span className="text-slate-500">Discovered</span>
                     <p className="font-display text-lg font-bold text-slate-900">
@@ -493,7 +496,42 @@ function FindLeadsInner() {
                       {summary.filteredOutCount}
                     </p>
                   </div>
+                  <div className="rounded-lg bg-white border border-slate-200 p-3">
+                    <span className="text-slate-500">Rejected Invalid</span>
+                    <p className="font-display text-lg font-bold text-slate-900">
+                      {summary.rejectedCount || 0}
+                    </p>
+                  </div>
                 </div>
+                {summary.sourceReferences && summary.sourceReferences.length > 0 && (
+                  <div className="rounded-lg border border-slate-200 bg-white p-3 text-xs space-y-1.5">
+                    <p className="font-semibold text-slate-800">
+                      Saved Real-Source References (&copy; OpenStreetMap contributors / Verified Source):
+                    </p>
+                    <div className="space-y-1 max-h-36 overflow-y-auto">
+                      {summary.sourceReferences.map((ref) => (
+                        <div key={ref.leadId} className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                          <Link href={`/leads/${ref.leadId}`} className="font-medium text-slate-900 hover:text-indigo-600">
+                            {ref.businessName}
+                          </Link>
+                          <div className="flex items-center gap-2 font-mono text-[11px]">
+                            {ref.sourceRecordId && <span>{ref.sourceRecordId}</span>}
+                            {ref.sourceUrl && (
+                              <a
+                                href={ref.sourceUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-indigo-600 hover:underline"
+                              >
+                                OSM Link
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {summary.invalidCsvRows && summary.invalidCsvRows.length > 0 && (
                   <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800 space-y-1">
                     <p className="font-semibold">

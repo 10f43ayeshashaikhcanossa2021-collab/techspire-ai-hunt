@@ -20,6 +20,7 @@ export async function POST(request: Request) {
       categoryOverride: bodyRes.data.category_override,
       keywordsOverride: bodyRes.data.keywords_override,
       maxRecordsOverride: bodyRes.data.max_records_override,
+      offset: bodyRes.data.offset,
     });
 
     return NextResponse.json({ summary });

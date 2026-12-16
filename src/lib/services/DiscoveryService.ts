@@ -1,5 +1,9 @@
 import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
-import { OverpassProvider } from '@/lib/providers/OverpassProvider';
+import type { DiscoveryProvider } from '@/lib/providers/DiscoveryProvider';
+import {
+  OverpassProvider,
+  validateRealBusinessRecord,
+} from '@/lib/providers/OverpassProvider';
 import { parseAndValidateCsv, type CsvRowError } from '@/lib/providers/CsvImportProvider';
 import { DeduplicationService } from '@/lib/services/DeduplicationService';
 import { JobRunnerService } from '@/lib/services/JobRunnerService';
@@ -19,20 +23,34 @@ export interface DiscoveryRunSummary {
   providerName: string;
   resolvedArea?: string;
   discoveredCount: number;
+  rejectedCount: number;
+  rejectedReasons?: Record<string, number>;
   filteredOutCount: number;
   savedCount: number;
   duplicateCount: number;
   phoneNoticeCount: number;
   savedLeadIds: string[];
+  sourceReferences?: Array<{
+    leadId: string;
+    businessName: string;
+    sourceProvider: string;
+    sourceRecordId: string | null;
+    sourceUrl: string | null;
+    latitude: number | null;
+    longitude: number | null;
+  }>;
   invalidCsvRows?: CsvRowError[];
   message?: string;
   diagnosticDetails?: {
     usedMirror?: string;
+    cacheHit?: boolean;
     queryDurationMs?: number;
     campaignId: string;
     location: string;
     category: string;
+    rawElementsFromSource?: number;
     rawDiscovered: number;
+    rejected: number;
     filteredByRules: number;
     saved: number;
     duplicates: number;
@@ -48,9 +66,14 @@ interface SourceEvidenceDoc {
 }
 
 export class DiscoveryService {
-  private readonly overpassProvider = new OverpassProvider();
+  private readonly overpassProvider: DiscoveryProvider;
 
-  constructor(private readonly db: FirestoreRestClient) {}
+  constructor(
+    private readonly db: FirestoreRestClient,
+    overpassProvider?: DiscoveryProvider
+  ) {
+    this.overpassProvider = overpassProvider || new OverpassProvider();
+  }
 
   private async getCampaign(
     organisationId: string,
@@ -104,7 +127,10 @@ export class DiscoveryService {
     savedCount: number;
     duplicateCount: number;
     phoneNoticeCount: number;
+    rejectedCount: number;
+    rejectedReasons: Record<string, number>;
     savedLeadIds: string[];
+    sourceReferences: NonNullable<DiscoveryRunSummary['sourceReferences']>;
   }> {
     const { organisationId, campaign, records, actorId, jobId } = params;
     const jobs = new JobRunnerService(this.db);
@@ -124,6 +150,12 @@ export class DiscoveryService {
     }));
 
     const sourceMap = new Map<string, string>();
+    for (const l of existingLeadsData) {
+      if (l.source_record_id) {
+        sourceMap.set(`${l.source_provider || 'overpass'}::${l.source_record_id}`, l.id);
+        sourceMap.set(`OpenStreetMap (Overpass)::${l.source_record_id}`, l.id);
+      }
+    }
     for (const src of existingEvidenceData) {
       if (src.evidence_kind === 'source' && src.source_name && src.source_identifier) {
         sourceMap.set(`${src.source_name}::${src.source_identifier}`, src.lead_id);
@@ -133,14 +165,35 @@ export class DiscoveryService {
     let savedCount = 0;
     let duplicateCount = 0;
     let phoneNoticeCount = 0;
+    let rejectedCount = 0;
+    const rejectedReasons: Record<string, number> = {};
     let failedCount = 0;
     let lastSaveError: Error | null = null;
     const savedLeadIds: string[] = [];
+    const sourceReferences: NonNullable<DiscoveryRunSummary['sourceReferences']> = [];
 
     for (const candidate of records) {
       if (await jobs.isJobCancelledOrCampaignPaused(organisationId, jobId, campaign.id)) {
         await jobs.cancelJob(organisationId, jobId);
         throw new Error('Discovery cancelled because job was cancelled or campaign was paused.');
+      }
+
+      const realValidation = validateRealBusinessRecord(candidate);
+      if (!realValidation.valid) {
+        rejectedCount++;
+        const reasonKey = realValidation.reason || 'invalid_record';
+        rejectedReasons[reasonKey] = (rejectedReasons[reasonKey] || 0) + 1;
+        continue;
+      }
+
+      if (candidate.source_identifier) {
+        const providerSourceKey = `${candidate.source_provider || candidate.source_name}::${candidate.source_identifier}`;
+        if (sourceMap.has(providerSourceKey) && !sourceMap.has(`${candidate.source_name}::${candidate.source_identifier}`)) {
+          sourceMap.set(
+            `${candidate.source_name}::${candidate.source_identifier}`,
+            sourceMap.get(providerSourceKey)!
+          );
+        }
       }
 
       const evalResult = DeduplicationService.evaluateCandidate(
@@ -174,6 +227,24 @@ export class DiscoveryService {
       if (isPhoneNotice) phoneNoticeCount++;
 
       const nowIso = new Date().toISOString();
+      const sourceProvider = (
+        candidate.source_provider ||
+        (candidate.source_name.toLowerCase().includes('overpass') ? 'overpass' : 'csv_import')
+      ).slice(0, 80);
+      const sourceRecordId = candidate.source_identifier
+        ? candidate.source_identifier.slice(0, 200)
+        : null;
+      const sourceUrl = candidate.source_url ? candidate.source_url.slice(0, 500) : null;
+      const sourceVerifiedAt = (candidate.source_verified_at || nowIso).slice(0, 64);
+      const latitude =
+        typeof candidate.latitude === 'number' && Number.isFinite(candidate.latitude)
+          ? candidate.latitude
+          : null;
+      const longitude =
+        typeof candidate.longitude === 'number' && Number.isFinite(candidate.longitude)
+          ? candidate.longitude
+          : null;
+      const verificationStatus = candidate.verification_status || 'source_listed';
 
       try {
         const business = await this.db.createDoc(
@@ -194,10 +265,8 @@ export class DiscoveryService {
             normalized_phone: normalizedPhone,
             public_email: candidate.public_email ? candidate.public_email.slice(0, 160) : null,
             source_name: candidate.source_name.slice(0, 120),
-            source_url: candidate.source_url ? candidate.source_url.slice(0, 500) : null,
-            source_identifier: candidate.source_identifier
-              ? candidate.source_identifier.slice(0, 200)
-              : null,
+            source_url: sourceUrl,
+            source_identifier: sourceRecordId,
             evidence_type: candidate.evidence_type.slice(0, 80),
           },
           { hasUpdatedAt: false }
@@ -219,6 +288,13 @@ export class DiscoveryService {
           public_phone: candidate.public_phone ? candidate.public_phone.slice(0, 60) : null,
           normalized_phone: normalizedPhone,
           public_email: candidate.public_email ? candidate.public_email.slice(0, 160) : null,
+          source_provider: sourceProvider,
+          source_record_id: sourceRecordId,
+          source_url: sourceUrl,
+          source_verified_at: sourceVerifiedAt,
+          latitude,
+          longitude,
+          verification_status: verificationStatus,
           status: 'new',
           pipeline_stage: 'New',
           notes: isPhoneNotice
@@ -242,12 +318,21 @@ export class DiscoveryService {
         });
         savedLeadIds.push(insertedLead.id);
         savedCount++;
+        if (sourceReferences.length < 15) {
+          sourceReferences.push({
+            leadId: insertedLead.id,
+            businessName: insertedLead.business_name,
+            sourceProvider,
+            sourceRecordId,
+            sourceUrl,
+            latitude,
+            longitude,
+          });
+        }
 
-        if (candidate.source_identifier) {
-          sourceMap.set(
-            `${candidate.source_name}::${candidate.source_identifier}`,
-            insertedLead.id
-          );
+        if (sourceRecordId) {
+          sourceMap.set(`${candidate.source_name}::${sourceRecordId}`, insertedLead.id);
+          sourceMap.set(`${sourceProvider}::${sourceRecordId}`, insertedLead.id);
         }
 
         await this.db.createDoc(
@@ -258,12 +343,10 @@ export class DiscoveryService {
             business_id: business.id,
             evidence_kind: 'source',
             source_name: candidate.source_name.slice(0, 120),
-            source_url: candidate.source_url ? candidate.source_url.slice(0, 500) : null,
-            source_identifier: candidate.source_identifier
-              ? candidate.source_identifier.slice(0, 200)
-              : null,
+            source_url: sourceUrl,
+            source_identifier: sourceRecordId,
             evidence_type: candidate.evidence_type.slice(0, 80),
-            collected_at: nowIso,
+            collected_at: sourceVerifiedAt,
           },
           { hasUpdatedAt: false }
         );
@@ -296,14 +379,22 @@ export class DiscoveryService {
           campaign_id: campaign.id,
           lead_id: null,
           activity_type: 'discovery_completed',
-          description: `Saved ${savedCount} new lead(s) to "${campaign.name}" (${duplicateCount} duplicate(s) skipped).`,
+          description: `Saved ${savedCount} real lead(s) to "${campaign.name}" (${duplicateCount} duplicate(s) skipped${rejectedCount > 0 ? `, ${rejectedCount} invalid record(s) rejected` : ''}).`,
           actor_id: actorId,
         },
         { hasUpdatedAt: false }
       );
     }
 
-    return { savedCount, duplicateCount, phoneNoticeCount, savedLeadIds };
+    return {
+      savedCount,
+      duplicateCount,
+      phoneNoticeCount,
+      rejectedCount,
+      rejectedReasons,
+      savedLeadIds,
+      sourceReferences,
+    };
   }
 
   async runOverpassDiscovery(params: {
@@ -314,6 +405,7 @@ export class DiscoveryService {
     categoryOverride?: string;
     keywordsOverride?: string;
     maxRecordsOverride?: number;
+    offset?: number;
     existingJobId?: string;
   }): Promise<DiscoveryRunSummary> {
     const campaign = await this.getCampaign(params.organisationId, params.campaignId);
@@ -361,6 +453,7 @@ export class DiscoveryService {
         category,
         keywords: keywords || undefined,
         maxRecords,
+        offset: params.offset,
         localityFilter: campaign.locality_filter || undefined,
       });
 
@@ -377,6 +470,15 @@ export class DiscoveryService {
         jobId: job.id,
       });
 
+      const totalRejected =
+        (result.metadata.rejectedCount || 0) + persisted.rejectedCount;
+      const combinedRejectedReasons: Record<string, number> = {
+        ...(result.metadata.rejectedReasons || {}),
+      };
+      for (const [k, v] of Object.entries(persisted.rejectedReasons)) {
+        combinedRejectedReasons[k] = (combinedRejectedReasons[k] || 0) + v;
+      }
+
       await jobRunner.markCompleted(params.organisationId, job.id, {
         resultsCount: result.records.length,
         savedCount: persisted.savedCount,
@@ -387,19 +489,20 @@ export class DiscoveryService {
 
       let message = '';
       if (result.records.length === 0) {
-        message = `No matching businesses found in "${location}" for category "${category}". Try widening your search location or removing restrictive keywords.`;
+        message = `OpenStreetMap returned 0 verified matching businesses in "${location}" for category "${category}". No placeholder or dummy data was substituted. Try widening your location, checking another category, or uploading a CSV.`;
       } else if (kept.length === 0) {
-        message = `Found ${result.records.length} businesses, but all were filtered out by campaign rules (website required: ${Boolean(campaign.website_available_only)}, phone required: ${Boolean(campaign.phone_available_only)}${campaign.locality_filter ? `, locality filter: "${campaign.locality_filter}"` : ''}).`;
+        message = `Found ${result.records.length} real OpenStreetMap businesses, but all were filtered out by campaign rules (website required: ${Boolean(campaign.website_available_only)}, phone required: ${Boolean(campaign.phone_available_only)}${campaign.locality_filter ? `, locality filter: "${campaign.locality_filter}"` : ''}).`;
       } else if (persisted.savedCount === 0 && persisted.duplicateCount > 0) {
-        message = `Found ${result.records.length} business(es), but all were already present in your saved leads (${persisted.duplicateCount} duplicate(s) skipped).`;
+        message = `Found ${result.records.length} real OpenStreetMap business(es), and all were already saved in your organisation (${persisted.duplicateCount} duplicate(s) skipped).`;
       } else {
-        message = `Successfully discovered ${result.records.length} business(es) and saved ${persisted.savedCount} new lead(s) to campaign "${campaign.name}" (${persisted.duplicateCount} duplicate(s) skipped).`;
+        message = `Retrieved ${result.records.length} real OpenStreetMap business(es) and saved ${persisted.savedCount} new lead(s) to "${campaign.name}" (${persisted.duplicateCount} duplicate(s) skipped${totalRejected > 0 ? `, ${totalRejected} incomplete/inactive source record(s) rejected` : ''}).`;
       }
 
       console.log(`[DiscoveryService] Completed runOverpassDiscovery:`, {
         campaignId: campaign.id,
         savedCount: persisted.savedCount,
         discoveredCount: result.records.length,
+        rejectedCount: totalRejected,
         duplicateCount: persisted.duplicateCount,
         filteredOutCount: filteredOut,
         usedMirror: result.metadata.usedMirror,
@@ -410,19 +513,25 @@ export class DiscoveryService {
         providerName: result.providerName,
         resolvedArea: result.metadata.resolvedArea,
         discoveredCount: result.records.length,
+        rejectedCount: totalRejected,
+        rejectedReasons: combinedRejectedReasons,
         filteredOutCount: filteredOut,
         savedCount: persisted.savedCount,
         duplicateCount: persisted.duplicateCount,
         phoneNoticeCount: persisted.phoneNoticeCount,
         savedLeadIds: persisted.savedLeadIds,
+        sourceReferences: persisted.sourceReferences,
         message,
         diagnosticDetails: {
           usedMirror: result.metadata.usedMirror,
+          cacheHit: result.metadata.cacheHit,
           queryDurationMs: result.metadata.queryDurationMs,
           campaignId: campaign.id,
           location,
           category,
+          rawElementsFromSource: result.metadata.rawElementsCount,
           rawDiscovered: result.records.length,
+          rejected: totalRejected,
           filteredByRules: filteredOut,
           saved: persisted.savedCount,
           duplicates: persisted.duplicateCount,
@@ -499,11 +608,14 @@ export class DiscoveryService {
         job: updatedJob || job,
         providerName: 'CSV Upload',
         discoveredCount: parsedCsv.validRecords.length,
+        rejectedCount: parsedCsv.invalidRows.length + persisted.rejectedCount,
+        rejectedReasons: persisted.rejectedReasons,
         filteredOutCount: filteredOut,
         savedCount: persisted.savedCount,
         duplicateCount: persisted.duplicateCount,
         phoneNoticeCount: persisted.phoneNoticeCount,
         savedLeadIds: persisted.savedLeadIds,
+        sourceReferences: persisted.sourceReferences,
         invalidCsvRows: parsedCsv.invalidRows,
       };
     } catch (err) {

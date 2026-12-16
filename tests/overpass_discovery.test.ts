@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearOverpassCaches,
   OverpassProvider,
   resolveOsmTagFilters,
   resolveOverpassMirrors,
+  validateRealBusinessRecord,
 } from '../src/lib/providers/OverpassProvider';
+import { DiscoveryService } from '../src/lib/services/DiscoveryService';
+import type { FirestoreRestClient } from '../src/lib/firebase/firestoreRest';
+import type { DiscoveryProvider } from '../src/lib/providers/DiscoveryProvider';
 
 test('resolveOsmTagFilters maps singular, plural, compound, and synonyms accurately', () => {
   // Restaurants & Food
@@ -71,4 +76,203 @@ test('OverpassProvider executes real live discovery for Mumbai Restaurants', asy
   assert.ok(first.source_url?.includes('openstreetmap.org'));
   assert.ok(first.source_identifier?.startsWith('node/') || first.source_identifier?.startsWith('way/'));
   assert.ok(first.country.includes('India'));
+});
+
+test('validateRealBusinessRecord rejects dummy, placeholder, disused, and unsourced records', () => {
+  assert.equal(
+    validateRealBusinessRecord({
+      business_name: 'Dummy Dental',
+      source_provider: 'overpass',
+      source_identifier: 'node/1',
+      latitude: 19.07,
+      longitude: 72.87,
+    }).valid,
+    true
+  );
+
+  assert.equal(
+    validateRealBusinessRecord({
+      business_name: 'Dummy',
+      source_provider: 'overpass',
+      source_identifier: 'node/1',
+      latitude: 19.07,
+      longitude: 72.87,
+    }).reason,
+    'placeholder_business_name'
+  );
+
+  assert.equal(
+    validateRealBusinessRecord({
+      business_name: 'Test 12',
+      source_provider: 'overpass',
+      source_identifier: 'node/2',
+      city: 'Mumbai',
+    }).reason,
+    'placeholder_business_name'
+  );
+
+  assert.equal(
+    validateRealBusinessRecord({
+      business_name: 'Old Clinic',
+      source_provider: 'overpass',
+      source_identifier: 'node/3',
+      city: 'Mumbai',
+      raw_tags: { 'disused:amenity': 'dentist', name: 'Old Clinic' },
+    }).reason,
+    'inactive_or_disused_osm_record'
+  );
+
+  assert.equal(
+    validateRealBusinessRecord({
+      business_name: 'Missing Coords',
+      source_provider: 'overpass',
+      source_identifier: 'node/4',
+    }).reason,
+    'missing_location_or_coordinates'
+  );
+});
+
+test('Real Overpass Mumbai Dental Clinics discovery persists provenance fields, keeps missing contact null, and deduplicates repeat runs', async () => {
+  const docs = new Map<string, Array<Record<string, unknown>>>();
+  const mockDb = {
+    async getDoc(coll: string, id: string) {
+      if (coll === 'campaigns') {
+        return {
+          id,
+          organisation_id: 'org-mumbai-test',
+          name: 'Mumbai Dental Clinics Campaign',
+          location: 'Mumbai, Maharashtra, India',
+          country: 'India',
+          category: 'Dental Clinics',
+          services: ['Web Design & Development'],
+          max_records: 10,
+          website_available_only: false,
+          phone_available_only: false,
+          locality_filter: '',
+          status: 'active',
+        };
+      }
+      const list = docs.get(coll) || [];
+      return list.find((d) => d.id === id) || null;
+    },
+    async listByOrg(coll: string) {
+      return [...(docs.get(coll) || [])];
+    },
+    async createDoc(coll: string, data: Record<string, unknown>) {
+      const id = `doc_${coll}_${(docs.get(coll)?.length || 0) + 1}`;
+      const saved = { ...data, id, created_at: new Date().toISOString() };
+      const list = docs.get(coll) || [];
+      list.push(saved);
+      docs.set(coll, list);
+      return saved;
+    },
+    async patchDoc(coll: string, id: string, updates: Record<string, unknown>) {
+      const list = docs.get(coll) || [];
+      const found = list.find((d) => d.id === id);
+      if (found) Object.assign(found, updates);
+      return found || { id, ...updates };
+    },
+  } as unknown as FirestoreRestClient;
+
+  // Avoid hammering Nominatim/Overpass mirrors across back-to-back live tests
+  await new Promise((r) => setTimeout(r, 1200));
+
+  const svc = new DiscoveryService(mockDb, new OverpassProvider());
+
+  // 1st run against live OpenStreetMap Overpass API
+  const run1 = await svc.runOverpassDiscovery({
+    organisationId: 'org-mumbai-test',
+    campaignId: 'camp-mumbai-dental',
+    actorId: 'user-mumbai-test',
+    locationOverride: 'Mumbai, Maharashtra, India',
+    categoryOverride: 'Dental Clinics',
+    maxRecordsOverride: 10,
+  });
+
+  assert.ok(run1.discoveredCount > 0, 'Expected real Dental Clinics in Mumbai from Overpass');
+  assert.equal(run1.savedCount, run1.discoveredCount);
+  assert.equal(run1.duplicateCount, 0);
+  assert.ok(Array.isArray(run1.sourceReferences) && run1.sourceReferences.length > 0);
+
+  const savedLeads = docs.get('leads') || [];
+  assert.equal(savedLeads.length, run1.savedCount);
+  for (const lead of savedLeads) {
+    assert.equal(lead.source_provider, 'overpass');
+    assert.ok(
+      typeof lead.source_record_id === 'string' &&
+        (lead.source_record_id.startsWith('node/') ||
+          lead.source_record_id.startsWith('way/') ||
+          lead.source_record_id.startsWith('relation/'))
+    );
+    assert.ok(typeof lead.source_url === 'string' && lead.source_url.startsWith('https://www.openstreetmap.org/'));
+    assert.ok(typeof lead.source_verified_at === 'string');
+    assert.equal(lead.verification_status, 'source_listed');
+    assert.ok(typeof lead.latitude === 'number' && typeof lead.longitude === 'number');
+    // Never invent website/email containing placeholder domains
+    if (lead.website_url) {
+      assert.doesNotMatch(String(lead.website_url), /example\.com|test\.com|dummy/i);
+    }
+  }
+
+  // 2nd identical run must deduplicate cleanly with 0 new saved leads
+  const run2 = await svc.runOverpassDiscovery({
+    organisationId: 'org-mumbai-test',
+    campaignId: 'camp-mumbai-dental',
+    actorId: 'user-mumbai-test',
+    locationOverride: 'Mumbai, Maharashtra, India',
+    categoryOverride: 'Dental Clinics',
+    maxRecordsOverride: 10,
+  });
+
+  assert.equal(run2.savedCount, 0);
+  assert.equal(run2.duplicateCount, run1.savedCount);
+
+  // Zero results and provider failure return 0 dummy records and clear error/message
+  const emptyProvider: DiscoveryProvider = {
+    id: 'overpass',
+    displayName: 'OpenStreetMap / Overpass API',
+    async discover() {
+      return {
+        providerName: 'OpenStreetMap / Overpass API',
+        records: [],
+        metadata: { queryDurationMs: 12, rawElementsCount: 0, rejectedCount: 0 },
+      };
+    },
+  };
+  const emptySvc = new DiscoveryService(mockDb, emptyProvider);
+  const emptyRun = await emptySvc.runOverpassDiscovery({
+    organisationId: 'org-mumbai-test',
+    campaignId: 'camp-mumbai-dental',
+    actorId: 'user-mumbai-test',
+    locationOverride: 'Antarctica Research Base',
+    categoryOverride: 'Dental Clinics',
+  });
+  assert.equal(emptyRun.discoveredCount, 0);
+  assert.equal(emptyRun.savedCount, 0);
+  assert.match(emptyRun.message || '', /No placeholder or dummy data was substituted/i);
+
+  clearOverpassCaches();
+  const prevUrl = process.env.OVERPASS_API_URL;
+  process.env.OVERPASS_API_URL = 'http://127.0.0.1:9/invalid-overpass';
+  try {
+    const failingSvc = new DiscoveryService(mockDb, {
+      id: 'overpass',
+      displayName: 'OpenStreetMap / Overpass API',
+      async discover() {
+        throw new Error('OpenStreetMap / Overpass API servers are currently unavailable. No placeholder data was generated.');
+      },
+    });
+    await assert.rejects(
+      () =>
+        failingSvc.runOverpassDiscovery({
+          organisationId: 'org-mumbai-test',
+          campaignId: 'camp-mumbai-dental',
+          actorId: 'user-mumbai-test',
+        }),
+      /No placeholder data was generated/i
+    );
+  } finally {
+    if (prevUrl === undefined) delete process.env.OVERPASS_API_URL;
+    else process.env.OVERPASS_API_URL = prevUrl;
+  }
 });

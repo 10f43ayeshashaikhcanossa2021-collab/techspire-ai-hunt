@@ -465,6 +465,19 @@ export class WebsiteResearchService {
     const leadUpdates: Record<string, unknown> = {
       last_activity_at: nowIso,
     };
+    const hasVerifiedContact =
+      params.siteStatus === 'reachable' &&
+      (params.extractedContent.phones_found.length > 0 ||
+        params.extractedContent.emails_found.length > 0 ||
+        params.extractedContent.has_contact_form);
+    leadUpdates.verification_status =
+      hasVerifiedContact
+        ? 'contact_verified'
+        : params.siteStatus === 'reachable'
+        ? 'website_verified'
+        : params.lead.public_phone || params.lead.public_email
+        ? params.lead.verification_status || 'source_listed'
+        : 'insufficient_evidence';
     if (!params.lead.public_phone && params.extractedContent.phones_found[0]) {
       leadUpdates.public_phone = params.extractedContent.phones_found[0].slice(0, 60);
       leadUpdates.normalized_phone = cleanExtractedPhone(

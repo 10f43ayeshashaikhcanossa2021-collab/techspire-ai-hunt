@@ -90,6 +90,12 @@ export interface Campaign {
   updated_at: string;
 }
 
+export type LeadVerificationStatus =
+  | 'source_listed'
+  | 'website_verified'
+  | 'contact_verified'
+  | 'insufficient_evidence';
+
 export interface Lead {
   id: string;
   organisation_id: string;
@@ -106,6 +112,13 @@ export interface Lead {
   public_phone: string | null;
   normalized_phone: string | null;
   public_email: string | null;
+  source_provider?: string | null;
+  source_record_id?: string | null;
+  source_url?: string | null;
+  source_verified_at?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  verification_status?: LeadVerificationStatus;
   status: LeadStatus;
   pipeline_stage: PipelineStage;
   notes: string;
@@ -396,8 +409,13 @@ export interface DiscoveredBusinessRecord {
   public_phone: string | null;
   public_email: string | null;
   source_name: string;
+  source_provider?: string;
   source_url: string | null;
   source_identifier: string | null;
+  source_verified_at?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  verification_status?: LeadVerificationStatus;
   evidence_type: string;
   raw_tags?: Record<string, string>;
 }

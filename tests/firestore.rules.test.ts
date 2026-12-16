@@ -25,6 +25,7 @@ test('firestore.rules enforces global default deny and zero-trust invariants', (
   assert.match(rules, /match \/organisations\/\{organisationId\}[\s\S]*organisationId == \('org_' \+ request\.auth\.uid\)[\s\S]*resource == null/);
   assert.match(rules, /match \/memberships\/\{membershipId\}[\s\S]*resource == null && membershipId == \('org_' \+ request\.auth\.uid \+ '_' \+ request\.auth\.uid\)/);
   assert.match(rules, /match \/workspace_invites\/\{inviteId\}[\s\S]*invited_email == request\.auth\.token\.email\.lower\(\)/);
+  assert.match(rules, /'source_provider', 'source_record_id', 'source_url', 'source_verified_at', 'latitude', 'longitude', 'verification_status'/);
   assert.match(rules, /match \/campaigns\/\{campaignId\}[\s\S]*isOrgMember\(existing\(\)\.organisation_id\)/);
 });
 

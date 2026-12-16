@@ -156,6 +156,13 @@
         "public_phone": { "type": "string", "maxLength": 60 },
         "normalized_phone": { "type": "string", "maxLength": 60 },
         "public_email": { "type": "string", "maxLength": 160 },
+        "source_provider": { "type": ["string", "null"], "maxLength": 80 },
+        "source_record_id": { "type": ["string", "null"], "maxLength": 200 },
+        "source_url": { "type": ["string", "null"], "maxLength": 500 },
+        "source_verified_at": { "type": ["string", "null"], "maxLength": 64 },
+        "latitude": { "type": ["number", "null"], "minimum": -90, "maximum": 90 },
+        "longitude": { "type": ["number", "null"], "minimum": -180, "maximum": 180 },
+        "verification_status": { "type": "string", "enum": ["source_listed", "website_verified", "contact_verified", "insufficient_evidence"] },
         "status": { "type": "string", "enum": ["new", "reviewed", "skipped"] },
         "pipeline_stage": {
           "type": "string",

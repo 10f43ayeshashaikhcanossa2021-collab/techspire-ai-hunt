@@ -320,9 +320,46 @@ export default function LeadDetailsPage() {
                   {lead.public_phone || 'No phone'} &middot; {lead.public_email || 'No email'}
                 </p>
               </div>
-              <div className="sm:col-span-2">
-                <p className="text-xs text-slate-500 mb-1">Verified Discovery Sources</p>
-                <div className="flex flex-wrap gap-2">
+              <div className="sm:col-span-2 space-y-1.5">
+                <p className="text-xs text-slate-500">Source Provenance &amp; Verification</p>
+                <div className="flex flex-wrap gap-2 items-center">
+                  {lead.verification_status && (
+                    <Badge
+                      variant={
+                        lead.verification_status === 'contact_verified' ||
+                        lead.verification_status === 'website_verified'
+                          ? 'success'
+                          : lead.verification_status === 'insufficient_evidence'
+                          ? 'warning'
+                          : 'secondary'
+                      }
+                    >
+                      {lead.verification_status.replace(/_/g, ' ')}
+                    </Badge>
+                  )}
+                  {lead.source_provider && (
+                    <Badge variant="secondary">Provider: {lead.source_provider}</Badge>
+                  )}
+                  {lead.source_record_id && (
+                    <Badge variant="secondary" className="font-mono">
+                      ID: {lead.source_record_id}
+                    </Badge>
+                  )}
+                  {typeof lead.latitude === 'number' && typeof lead.longitude === 'number' && (
+                    <Badge variant="secondary" className="font-mono">
+                      {lead.latitude.toFixed(5)}, {lead.longitude.toFixed(5)}
+                    </Badge>
+                  )}
+                  {lead.source_url && (
+                    <a
+                      href={lead.source_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline"
+                    >
+                      Source Link <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
                   {(lead.sources || []).map((s) => (
                     <Badge key={s.id} variant="secondary">
                       {s.source_name} ({new Date(s.collected_at).toLocaleDateString()})

@@ -187,8 +187,16 @@ export function parseAndValidateCsv(
       public_phone: v.public_phone ? v.public_phone.trim() : null,
       public_email: v.public_email ? v.public_email.trim() : null,
       source_name: 'CSV Upload',
+      source_provider: 'csv_import',
       source_url: null,
       source_identifier: v.source_identifier || null,
+      source_verified_at: new Date().toISOString(),
+      latitude: null,
+      longitude: null,
+      verification_status:
+        v.website_url || v.public_phone || v.public_email || v.address
+          ? 'source_listed'
+          : 'insufficient_evidence',
       evidence_type: 'csv_import',
     });
   }

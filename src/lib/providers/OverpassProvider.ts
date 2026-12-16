@@ -3,7 +3,7 @@ import type {
   DiscoveryProviderResult,
   DiscoverySearchQuery,
 } from '@/lib/providers/DiscoveryProvider';
-import { normalizeWebsiteUrl } from '@/lib/utils/normalization';
+import { normalizeDomain, normalizePhone, normalizeWebsiteUrl } from '@/lib/utils/normalization';
 import type { DiscoveredBusinessRecord } from '@/types/domain';
 
 interface NominatimPlace {
@@ -14,11 +14,15 @@ interface NominatimPlace {
 interface OverpassElement {
   type: 'node' | 'way' | 'relation';
   id: number;
+  lat?: number;
+  lon?: number;
+  center?: { lat: number; lon: number };
   tags?: Record<string, string>;
 }
 
 interface OverpassResponse {
   elements?: OverpassElement[];
+  remark?: string;
 }
 
 interface CategoryMapEntry {
@@ -151,6 +155,7 @@ const CATEGORY_MAP: CategoryMapEntry[] = [
       ['tourism', 'hotel'],
       ['tourism', 'motel'],
       ['tourism', 'guest_house'],
+      ['tourism', 'hostel'],
     ],
   },
   {
@@ -211,6 +216,71 @@ const CATEGORY_MAP: CategoryMapEntry[] = [
   },
 ];
 
+const PLACEHOLDER_NAMES = new Set([
+  'test',
+  'dummy',
+  'sample',
+  'placeholder',
+  'unknown',
+  'unnamed',
+  'no name',
+  'n/a',
+  'na',
+  'none',
+  'tbd',
+  'todo',
+  'example',
+  'acme',
+]);
+
+const PLACEHOLDER_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'localhost',
+  '127.0.0.1',
+  'invalid',
+]);
+
+const FAKE_PHONE_DIGITS = new Set([
+  '0000000',
+  '0000000000',
+  '1234567',
+  '1234567890',
+  '9999999999',
+  '5550100',
+  '5550199',
+]);
+
+const geocodeCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    value: {
+      displayName: string;
+      inferredCountry: string;
+      bbox: [number, number, number, number];
+    };
+  }
+>();
+
+const overpassQueryCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    value: { payload: OverpassResponse; usedMirror: string; durationMs: number };
+  }
+>();
+
+let lastNominatimCallAt = 0;
+
+export function clearOverpassCaches() {
+  geocodeCache.clear();
+  overpassQueryCache.clear();
+  lastNominatimCallAt = 0;
+}
+
 export function resolveOsmTagFilters(category: string): Array<[string, string]> {
   const norm = category.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const words = norm.split(' ').filter(Boolean);
@@ -224,7 +294,6 @@ export function resolveOsmTagFilters(category: string): Array<[string, string]> 
     }
   }
 
-  // If specific recognized mapping wasn't found, check if it forms a reasonable single-token category
   const safeToken = norm.replace(/\s+/g, '_');
   if (safeToken.length >= 3 && !safeToken.includes('unmapped')) {
     return [
@@ -248,33 +317,25 @@ export function resolveOverpassMirrors(bbox: [number, number, number, number]): 
   const customUrl = process.env.OVERPASS_API_URL;
   if (customUrl) mirrors.push(customUrl);
 
-  // Region-specific high-throughput mirrors
   if (midLat >= -15 && midLat <= 60 && midLon >= 45 && midLon <= 155) {
-    // Asia (India, East Asia, SE Asia, Middle East)
     mirrors.push('https://ovp.dresel.systems/api-as/interpreter');
   } else if (midLat >= 10 && midLat <= 75 && midLon >= -170 && midLon <= -50) {
-    // North America (US, Canada, Mexico)
     mirrors.push('https://ovp.dresel.systems/api-na/interpreter');
   } else if (midLat >= 35 && midLat <= 72 && midLon >= -25 && midLon <= 45) {
-    // Europe
     mirrors.push('https://ovp.dresel.systems/api/interpreter');
   } else if (midLat >= -60 && midLat <= 15 && midLon >= -90 && midLon <= -30) {
-    // South America
     mirrors.push('https://ovp.dresel.systems/api-sa/interpreter');
   } else if (midLat >= -50 && midLat <= 0 && midLon >= 110 && midLon <= 180) {
-    // Oceania (Australia / NZ)
     mirrors.push('https://ovp.dresel.systems/api-oc/interpreter');
   } else if (midLat >= -35 && midLat <= 38 && midLon >= -20 && midLon <= 55) {
-    // Africa
     mirrors.push('https://ovp.dresel.systems/api-af/interpreter');
   }
 
   const globalPool = [
-    'https://overpass-next.ea7klk.es/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter',
     'https://overpass-api.de/api/interpreter',
     'https://lz4.overpass-api.de/api/interpreter',
     'https://z.overpass-api.de/api/interpreter',
+    'https://overpass.kumi.systems/api/interpreter',
   ];
 
   for (const m of globalPool) {
@@ -287,15 +348,93 @@ export function resolveOverpassMirrors(bbox: [number, number, number, number]): 
 }
 
 function formatOsmAddress(tags: Record<string, string>): string {
+  if (tags['addr:full']) {
+    return tags['addr:full'].trim();
+  }
   const parts = [
     tags['addr:housenumber'],
-    tags['addr:street'],
-    tags['addr:suburb'] || tags['addr:neighbourhood'],
+    tags['addr:street'] || tags['addr:road'] || tags['addr:place'],
+    tags['addr:suburb'] || tags['addr:neighbourhood'] || tags['addr:quarter'],
     tags['addr:city'] || tags['addr:town'] || tags['addr:village'],
     tags['addr:state'],
     tags['addr:postcode'],
   ].filter(Boolean);
   return parts.join(', ');
+}
+
+function sanitizeSourceWebsite(rawUrl?: string | null): string | null {
+  const normalized = normalizeWebsiteUrl(rawUrl);
+  if (!normalized) return null;
+  const domain = normalizeDomain(normalized);
+  if (!domain || PLACEHOLDER_DOMAINS.has(domain) || domain.endsWith('.example')) {
+    return null;
+  }
+  return normalized;
+}
+
+function sanitizeSourcePhone(rawPhone?: string | null): string | null {
+  if (!rawPhone) return null;
+  const trimmed = rawPhone.trim();
+  if (!trimmed) return null;
+  const normalized = normalizePhone(trimmed);
+  if (!normalized) return null;
+  const digits = normalized.replace(/\D/g, '');
+  if (FAKE_PHONE_DIGITS.has(digits) || /^(\d)\1{6,}$/.test(digits)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function validateRealBusinessRecord(
+  record: Partial<DiscoveredBusinessRecord>
+): { valid: boolean; reason?: string } {
+  const name = (record.business_name || '').trim();
+  if (name.length < 2) {
+    return { valid: false, reason: 'missing_business_name' };
+  }
+  const lowerName = name.toLowerCase();
+  if (PLACEHOLDER_NAMES.has(lowerName) || /^(test|dummy|sample)\s+\d*$/i.test(lowerName)) {
+    return { valid: false, reason: 'placeholder_business_name' };
+  }
+
+  if (record.raw_tags) {
+    const tags = record.raw_tags;
+    if (
+      tags.disused === 'yes' ||
+      tags.abandoned === 'yes' ||
+      tags.demolished === 'yes' ||
+      tags.razed === 'yes' ||
+      Object.keys(tags).some((k) => k.startsWith('disused:') || k.startsWith('abandoned:'))
+    ) {
+      return { valid: false, reason: 'inactive_or_disused_osm_record' };
+    }
+  }
+
+  const sourceId = (record.source_identifier || '').trim();
+  const sourceProvider = (record.source_provider || record.source_name || '').trim();
+  if (!sourceProvider) {
+    return { valid: false, reason: 'missing_source_provider' };
+  }
+  if (!sourceId && record.source_provider === 'overpass') {
+    return { valid: false, reason: 'missing_source_identifier' };
+  }
+
+  const hasCoords =
+    typeof record.latitude === 'number' &&
+    Number.isFinite(record.latitude) &&
+    typeof record.longitude === 'number' &&
+    Number.isFinite(record.longitude);
+  const hasAddressEvidence = Boolean(
+    (record.address && record.address.trim()) ||
+      (record.locality && record.locality.trim()) ||
+      (record.city && record.city.trim())
+  );
+
+  if (!hasCoords && !hasAddressEvidence) {
+    return { valid: false, reason: 'missing_location_or_coordinates' };
+  }
+
+  return { valid: true };
 }
 
 export class OverpassProvider implements DiscoveryProvider {
@@ -314,6 +453,19 @@ export class OverpassProvider implements DiscoveryProvider {
     inferredCountry: string;
     bbox: [number, number, number, number];
   }> {
+    const cacheKey = location.trim().toLowerCase();
+    const cached = geocodeCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+
+    // Respect Nominatim usage policy (max 1 req/sec)
+    const elapsedSinceLast = Date.now() - lastNominatimCallAt;
+    if (lastNominatimCallAt > 0 && elapsedSinceLast < 1100) {
+      await new Promise((r) => setTimeout(r, 1100 - elapsedSinceLast));
+    }
+    lastNominatimCallAt = Date.now();
+
     const url = new URL('https://nominatim.openstreetmap.org/search');
     url.searchParams.set('q', location);
     url.searchParams.set('format', 'json');
@@ -348,7 +500,6 @@ export class OverpassProvider implements DiscoveryProvider {
       throw new Error('Geocoder returned invalid boundary coordinates.');
     }
 
-    // Clamp overly large bounding boxes (~0.6 deg max span) to avoid query timeouts
     const midLat = (south + north) / 2;
     const midLon = (west + east) / 2;
     const halfLat = Math.min(Math.abs(north - south) / 2, 0.3);
@@ -357,26 +508,35 @@ export class OverpassProvider implements DiscoveryProvider {
     const displayName = places[0].display_name;
     const inferredCountry = displayName.split(',').pop()?.trim() || '';
 
-    return {
+    const value = {
       displayName,
       inferredCountry,
-      bbox: [midLat - halfLat, midLon - halfLon, midLat + halfLat, midLon + halfLon],
+      bbox: [midLat - halfLat, midLon - halfLon, midLat + halfLat, midLon + halfLon] as [
+        number,
+        number,
+        number,
+        number,
+      ],
     };
+
+    geocodeCache.set(cacheKey, { expiresAt: Date.now() + 10 * 60 * 1000, value });
+    return value;
   }
 
   private buildOverpassQuery(
     bbox: [number, number, number, number],
     tagFilters: Array<[string, string]>,
-    limit: number
+    limit: number,
+    offset = 0
   ): string {
     const [s, w, n, e] = bbox;
     const bboxStr = `${s.toFixed(5)},${w.toFixed(5)},${n.toFixed(5)},${e.toFixed(5)}`;
-    const cappedLimit = Math.min(Math.max(limit * 2, 20), 500);
+    const cappedLimit = Math.min(Math.max((limit + offset) * 2, 20), 500);
 
     const clauses = tagFilters
       .map(
         ([k, v]) =>
-          `  node["${k}"="${v}"]["name"](${bboxStr});\n  way["${k}"="${v}"]["name"](${bboxStr});`
+          `  node["${k}"="${v}"]["name"](${bboxStr});\n  way["${k}"="${v}"]["name"](${bboxStr});\n  relation["${k}"="${v}"]["name"](${bboxStr});`
       )
       .join('\n');
 
@@ -386,7 +546,12 @@ export class OverpassProvider implements DiscoveryProvider {
   private async executeOverpassQuery(
     ql: string,
     mirrors: string[]
-  ): Promise<{ payload: OverpassResponse; usedMirror: string; durationMs: number }> {
+  ): Promise<{ payload: OverpassResponse; usedMirror: string; durationMs: number; cacheHit: boolean }> {
+    const cached = overpassQueryCache.get(ql);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { ...cached.value, cacheHit: true };
+    }
+
     let lastError: Error | null = null;
     const start = Date.now();
 
@@ -405,13 +570,20 @@ export class OverpassProvider implements DiscoveryProvider {
         });
 
         if (res.status === 502 || res.status === 504 || res.status === 429) {
-          console.warn(`[OverpassProvider] Endpoint ${mirrorUrl} returned HTTP ${res.status}. Falling back to next mirror.`);
+          console.warn(
+            `[OverpassProvider] Endpoint ${mirrorUrl} returned HTTP ${res.status}. Trying next mirror.`
+          );
           lastError = new Error(`Endpoint ${mirrorUrl} returned HTTP ${res.status}`);
+          if (res.status === 429) {
+            await new Promise((r) => setTimeout(r, 800));
+          }
           continue;
         }
 
         if (!res.ok) {
-          console.warn(`[OverpassProvider] Endpoint ${mirrorUrl} returned HTTP ${res.status}. Falling back to next mirror.`);
+          console.warn(
+            `[OverpassProvider] Endpoint ${mirrorUrl} returned HTTP ${res.status}. Trying next mirror.`
+          );
           lastError = new Error(`Endpoint ${mirrorUrl} returned HTTP ${res.status}`);
           continue;
         }
@@ -421,16 +593,31 @@ export class OverpassProvider implements DiscoveryProvider {
         try {
           parsed = JSON.parse(text) as OverpassResponse;
         } catch {
-          console.warn(`[OverpassProvider] Endpoint ${mirrorUrl} returned non-JSON payload. Trying next mirror.`);
+          console.warn(
+            `[OverpassProvider] Endpoint ${mirrorUrl} returned non-JSON payload. Trying next mirror.`
+          );
           lastError = new Error(`Non-JSON response from ${mirrorUrl}`);
           continue;
         }
 
-        return {
+        if (
+          parsed.remark &&
+          /runtime error|timed out|quota|rate/i.test(parsed.remark)
+        ) {
+          console.warn(
+            `[OverpassProvider] Endpoint ${mirrorUrl} returned remark: ${parsed.remark}. Trying next mirror.`
+          );
+          lastError = new Error(`Overpass mirror remark (${mirrorUrl}): ${parsed.remark}`);
+          continue;
+        }
+
+        const result = {
           payload: parsed,
           usedMirror: mirrorUrl,
           durationMs: Date.now() - start,
         };
+        overpassQueryCache.set(ql, { expiresAt: Date.now() + 5 * 60 * 1000, value: result });
+        return { ...result, cacheHit: false };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn(`[OverpassProvider] Request to ${mirrorUrl} failed (${msg}). Trying next mirror...`);
@@ -439,18 +626,20 @@ export class OverpassProvider implements DiscoveryProvider {
     }
 
     throw new Error(
-      `Overpass API servers are temporarily overloaded across all mirrors (last error: ${lastError?.message || 'timeout'}). Please try again in a few moments or use the CSV Upload fallback.`
+      `OpenStreetMap / Overpass API servers are currently unavailable (${lastError?.message || 'timeout'}). No placeholder data was generated — please retry or upload a verified CSV.`
     );
   }
 
   async discover(query: DiscoverySearchQuery): Promise<DiscoveryProviderResult> {
     const start = Date.now();
     const tagFilters = resolveOsmTagFilters(query.category);
+    const offset = Math.max(0, query.offset || 0);
 
     console.log(`[OverpassProvider] Starting discovery:`, {
       location: query.location,
       category: query.category,
       maxRecords: query.maxRecords,
+      offset,
       resolvedOsmTags: tagFilters.map(([k, v]) => `${k}=${v}`).join(', '),
     });
 
@@ -462,27 +651,43 @@ export class OverpassProvider implements DiscoveryProvider {
     });
 
     const mirrors = resolveOverpassMirrors(bbox);
-    const ql = this.buildOverpassQuery(bbox, tagFilters, query.maxRecords);
-    const { payload, usedMirror, durationMs } = await this.executeOverpassQuery(ql, mirrors);
+    const ql = this.buildOverpassQuery(bbox, tagFilters, query.maxRecords, offset);
+    const { payload, usedMirror, durationMs, cacheHit } = await this.executeOverpassQuery(ql, mirrors);
 
     const elements = Array.isArray(payload.elements) ? payload.elements : [];
     console.log(`[OverpassProvider] Response received:`, {
       mirror: usedMirror,
       durationMs,
+      cacheHit,
       rawElementsCount: elements.length,
     });
 
     const seenIds = new Set<string>();
     const records: DiscoveredBusinessRecord[] = [];
+    const rejectedReasons: Record<string, number> = {};
+    let rejectedCount = 0;
+    const verifiedAtIso = new Date().toISOString();
 
     for (const el of elements) {
       const tags = el.tags || {};
       const name = (tags.name || '').trim();
-      if (!name) continue;
-
       const sourceId = `${el.type}/${el.id}`;
+
       if (seenIds.has(sourceId)) continue;
       seenIds.add(sourceId);
+
+      const latitude =
+        typeof el.lat === 'number'
+          ? el.lat
+          : typeof el.center?.lat === 'number'
+          ? el.center.lat
+          : null;
+      const longitude =
+        typeof el.lon === 'number'
+          ? el.lon
+          : typeof el.center?.lon === 'number'
+          ? el.center.lon
+          : null;
 
       const websiteRaw =
         tags.website || tags['contact:website'] || tags.url || null;
@@ -491,44 +696,60 @@ export class OverpassProvider implements DiscoveryProvider {
       const emailRaw = tags.email || tags['contact:email'] || null;
 
       const locality =
-        tags['addr:suburb'] || tags['addr:neighbourhood'] || '';
+        tags['addr:suburb'] ||
+        tags['addr:neighbourhood'] ||
+        tags['addr:quarter'] ||
+        tags['addr:city_district'] ||
+        '';
       const city =
         tags['addr:city'] ||
         tags['addr:town'] ||
         tags['addr:village'] ||
-        query.location.split(',')[0]?.trim() ||
+        tags['addr:district'] ||
         '';
 
-      if (
-        query.localityFilter &&
-        locality &&
-        !locality.toLowerCase().includes(query.localityFilter.toLowerCase()) &&
-        !formatOsmAddress(tags)
-          .toLowerCase()
-          .includes(query.localityFilter.toLowerCase())
-      ) {
-        continue;
-      }
-
-      records.push({
+      const candidate: DiscoveredBusinessRecord = {
         business_name: name,
         category: query.category,
         address: formatOsmAddress(tags),
         locality,
         city,
-        state: tags['addr:state'] || '',
+        state: tags['addr:state'] || tags['addr:province'] || '',
         country: tags['addr:country'] || inferredCountry || '',
-        website_url: normalizeWebsiteUrl(websiteRaw),
-        public_phone: phoneRaw ? phoneRaw.trim() : null,
-        public_email: emailRaw ? emailRaw.trim() : null,
+        website_url: sanitizeSourceWebsite(websiteRaw),
+        public_phone: sanitizeSourcePhone(phoneRaw),
+        public_email: emailRaw && emailRaw.includes('@') ? emailRaw.trim() : null,
         source_name: 'OpenStreetMap (Overpass)',
+        source_provider: 'overpass',
         source_url: `https://www.openstreetmap.org/${el.type}/${el.id}`,
         source_identifier: sourceId,
+        source_verified_at: verifiedAtIso,
+        latitude,
+        longitude,
+        verification_status: 'source_listed',
         evidence_type: 'osm_directory_listing',
         raw_tags: tags,
-      });
+      };
 
-      if (records.length >= query.maxRecords * 2) break;
+      const validation = validateRealBusinessRecord(candidate);
+      if (!validation.valid) {
+        rejectedCount++;
+        const reasonKey = validation.reason || 'invalid_record';
+        rejectedReasons[reasonKey] = (rejectedReasons[reasonKey] || 0) + 1;
+        continue;
+      }
+
+      if (
+        query.localityFilter &&
+        locality &&
+        !locality.toLowerCase().includes(query.localityFilter.toLowerCase()) &&
+        !candidate.address.toLowerCase().includes(query.localityFilter.toLowerCase())
+      ) {
+        continue;
+      }
+
+      records.push(candidate);
+      if (records.length >= (offset + query.maxRecords) * 2) break;
     }
 
     const keywordTokens = (query.keywords || '')
@@ -547,8 +768,10 @@ export class OverpassProvider implements DiscoveryProvider {
           })
         : records;
 
-    const finalRecords = orderedRecords.slice(0, query.maxRecords);
-    console.log(`[OverpassProvider] Final records ready:`, {
+    const finalRecords = orderedRecords.slice(offset, offset + query.maxRecords);
+    console.log(`[OverpassProvider] Final real records ready:`, {
+      rawElementsCount: elements.length,
+      rejectedCount,
       totalCandidates: finalRecords.length,
       sampleNames: finalRecords.slice(0, 3).map((r) => r.business_name),
     });
@@ -561,6 +784,10 @@ export class OverpassProvider implements DiscoveryProvider {
         boundingBox: bbox,
         queryDurationMs: Date.now() - start,
         usedMirror,
+        rawElementsCount: elements.length,
+        rejectedCount,
+        rejectedReasons,
+        cacheHit,
       },
     };
   }

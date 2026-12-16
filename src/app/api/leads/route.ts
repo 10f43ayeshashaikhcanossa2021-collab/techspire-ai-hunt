@@ -160,6 +160,10 @@ export async function POST(request: Request) {
       { hasUpdatedAt: false }
     );
 
+    const hasContactOrLocationEvidence = Boolean(
+      websiteUrl || d.public_phone || d.public_email || d.address
+    );
+
     const lead = await db.createDoc<Lead>('leads', {
       organisation_id: organisationId,
       campaign_id: d.campaign_id,
@@ -176,6 +180,15 @@ export async function POST(request: Request) {
       public_phone: d.public_phone ? d.public_phone.slice(0, 60) : null,
       normalized_phone: normalizedPhone,
       public_email: d.public_email ? d.public_email.slice(0, 160) : null,
+      source_provider: 'manual_entry',
+      source_record_id: null,
+      source_url: d.source_url ? d.source_url.slice(0, 500) : null,
+      source_verified_at: nowIso,
+      latitude: null,
+      longitude: null,
+      verification_status: hasContactOrLocationEvidence
+        ? 'source_listed'
+        : 'insufficient_evidence',
       status: 'new',
       pipeline_stage: 'New',
       notes: '',

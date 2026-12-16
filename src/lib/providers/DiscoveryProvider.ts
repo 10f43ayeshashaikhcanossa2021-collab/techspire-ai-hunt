@@ -5,6 +5,7 @@ export interface DiscoverySearchQuery {
   category: string;
   keywords?: string;
   maxRecords: number;
+  offset?: number;
   localityFilter?: string;
 }
 
@@ -16,6 +17,10 @@ export interface DiscoveryProviderResult {
     boundingBox?: [number, number, number, number];
     queryDurationMs: number;
     usedMirror?: string;
+    rawElementsCount?: number;
+    rejectedCount?: number;
+    rejectedReasons?: Record<string, number>;
+    cacheHit?: boolean;
   };
 }
 

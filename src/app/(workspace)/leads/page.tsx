@@ -165,8 +165,18 @@ export default function SavedLeadsPage() {
                         {lead.business_name}
                       </Link>
                       <span className="text-xs text-slate-500">
-                        {lead.category} &middot; {lead.city || lead.address || 'No city'}
+                        {lead.category} &middot; {lead.city || lead.locality || lead.address || 'Coordinates / directory only'}
                       </span>
+                      {lead.source_url && (
+                        <a
+                          href={lead.source_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block text-[11px] font-mono text-slate-400 hover:text-indigo-600 mt-0.5"
+                        >
+                          {lead.source_record_id || lead.source_provider || 'Source'}
+                        </a>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs text-slate-600">
                       {lead.campaign?.name || '—'}
@@ -183,10 +193,10 @@ export default function SavedLeadsPage() {
                           <ExternalLink className="w-3 h-3" />
                         </a>
                       ) : (
-                        <span className="text-slate-400">No website</span>
+                        <span className="text-slate-400">Unavailable</span>
                       )}
                       <span className="block text-slate-500 mt-0.5">
-                        {lead.public_phone || 'No phone'}
+                        {lead.public_phone || 'Unavailable'}
                       </span>
                     </TableCell>
                     <TableCell>
