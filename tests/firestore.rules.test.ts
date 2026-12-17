@@ -26,6 +26,11 @@ test('firestore.rules enforces global default deny and zero-trust invariants', (
   assert.match(rules, /match \/memberships\/\{membershipId\}[\s\S]*resource == null && membershipId == \('org_' \+ request\.auth\.uid \+ '_' \+ request\.auth\.uid\)/);
   assert.match(rules, /match \/workspace_invites\/\{inviteId\}[\s\S]*invited_email == request\.auth\.token\.email\.lower\(\)/);
   assert.match(rules, /'source_provider', 'source_record_id', 'source_url', 'source_verified_at', 'latitude', 'longitude', 'verification_status'/);
+  assert.match(rules, /function optStr\(val, maxLen\)/);
+  assert.match(rules, /function optNum\(val, minVal, maxVal\)/);
+  const isValidLeadBlock = rules.match(/function isValidLead\(data\)[\s\S]*?&& data\.updated_at is timestamp;\s*\}/);
+  assert.ok(isValidLeadBlock, 'Expected isValidLead block');
+  assert.doesNotMatch(isValidLeadBlock[0], /isOptionalString|isOptionalNumber/, 'isValidLead must use optStr/optNum to stay under Firestore 1000-expression evaluation limit');
   assert.match(rules, /match \/campaigns\/\{campaignId\}[\s\S]*isOrgMember\(existing\(\)\.organisation_id\)/);
 });
 
