@@ -153,7 +153,11 @@ export class DiscoveryService {
     for (const l of existingLeadsData) {
       if (l.source_record_id) {
         sourceMap.set(`${l.source_provider || 'overpass'}::${l.source_record_id}`, l.id);
-        sourceMap.set(`OpenStreetMap (Overpass)::${l.source_record_id}`, l.id);
+        if (!l.source_provider || l.source_provider === 'overpass') {
+          sourceMap.set(`OpenStreetMap (Overpass)::${l.source_record_id}`, l.id);
+        } else if (l.source_provider === 'csv_import') {
+          sourceMap.set(`CSV Upload::${l.source_record_id}`, l.id);
+        }
       }
     }
     for (const src of existingEvidenceData) {
@@ -221,8 +225,10 @@ export class DiscoveryService {
         continue;
       }
 
-      const normalizedDomain = normalizeDomain(candidate.website_url);
-      const normalizedPhone = normalizePhone(candidate.public_phone);
+      const rawNormalizedDomain = normalizeDomain(candidate.website_url);
+      const rawNormalizedPhone = normalizePhone(candidate.public_phone);
+      const normalizedDomain = rawNormalizedDomain ? rawNormalizedDomain.slice(0, 255) : null;
+      const normalizedPhone = rawNormalizedPhone ? rawNormalizedPhone.slice(0, 60) : null;
       const isPhoneNotice = evalResult.action === 'create_with_phone_notice';
       if (isPhoneNotice) phoneNoticeCount++;
 
@@ -376,11 +382,9 @@ export class DiscoveryService {
           (typeof status === 'number' && status >= 500) ||
           errorObj.message.includes('Firestore REST error')
         ) {
-          console.error('[DiscoveryService] Firestore persistence denied/failed:', {
-            collection: currentWriteCollection,
-            status: status || 500,
-            message: errorObj.message,
-          });
+          console.error(
+            `[DiscoveryService] Firestore persistence denied/failed on "${currentWriteCollection}" (${status || 500}): ${errorObj.message}`
+          );
           throw errorObj;
         }
         failedCount++;

@@ -242,7 +242,7 @@ service cloud.firestore {
         && isValidId(data.campaign_id)
         && isOptionalString(data, 'lead_id', 128)
         && (!( 'job_type' in data ) || data.job_type in ['discovery', 'website_research', 'ai_analysis', 'pitch_generation'])
-        && (!( 'provider' in data ) || data.provider == null || data.provider is string)
+        && (!( 'provider' in data ) || data.provider == null || (data.provider is string && data.provider.size() <= 80))
         && (!( 'query_params' in data ) || data.query_params is map)
         && data.status in ['pending', 'running', 'completed', 'failed', 'cancelled']
         && isOptionalNumber(data, 'attempt_count', 0, 20)

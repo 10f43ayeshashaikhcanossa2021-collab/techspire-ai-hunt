@@ -182,19 +182,23 @@
     },
     "ResearchJob": {
       "title": "ResearchJob",
-      "description": "Discovery job run state machine record.",
+      "description": "Discovery and pipeline job run state machine record.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "organisation_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "campaign_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "provider": { "type": "string", "enum": ["overpass", "csv_import"] },
+        "lead_id": { "type": ["string", "null"], "maxLength": 128 },
+        "job_type": { "type": "string", "enum": ["discovery", "website_research", "ai_analysis", "pitch_generation"] },
+        "provider": { "type": ["string", "null"], "maxLength": 80 },
         "query_params": { "type": "object" },
         "status": { "type": "string", "enum": ["pending", "running", "completed", "failed", "cancelled"] },
         "attempt_count": { "type": "number" },
         "max_attempts": { "type": "number" },
-        "last_error": { "type": "string", "maxLength": 1000 },
-        "next_retry_at": { "type": "string" },
+        "last_error": { "type": ["string", "null"], "maxLength": 1000 },
+        "next_retry_at": { "type": ["string", "null"], "maxLength": 64 },
+        "progress": { "type": ["object", "null"] },
+        "cancel_requested": { "type": ["boolean", "null"] },
         "results_count": { "type": "number" },
         "saved_count": { "type": "number" },
         "duplicate_count": { "type": "number" },
@@ -202,7 +206,7 @@
         "created_at": { "type": "string", "format": "date-time" },
         "updated_at": { "type": "string", "format": "date-time" }
       },
-      "required": ["id", "organisation_id", "campaign_id", "provider", "status", "created_by", "created_at", "updated_at"]
+      "required": ["id", "organisation_id", "campaign_id", "status", "created_by", "created_at", "updated_at"]
     },
     "ResearchEvidence": {
       "title": "ResearchEvidence",
@@ -267,6 +271,8 @@
         "value_proposition": { "type": "string", "maxLength": 800 },
         "call_to_action": { "type": "string", "maxLength": 500 },
         "approved_by_founder": { "type": "boolean" },
+        "grounding_verified": { "type": ["boolean", "null"] },
+        "ungrounded_claims": { "type": ["array", "null"], "maxLength": 20 },
         "copied_count": { "type": "number" },
         "last_copied_at": { "type": "string" },
         "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
