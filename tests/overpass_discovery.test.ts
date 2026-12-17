@@ -251,6 +251,49 @@ test('Real Overpass Mumbai Dental Clinics discovery persists provenance fields, 
   assert.equal(emptyRun.savedCount, 0);
   assert.match(emptyRun.message || '', /No placeholder or dummy data was substituted/i);
 
+  // If leads write is denied with 403, DiscoveryService rolls back orphan business doc and propagates 403
+  const deleteCalls: Array<{ coll: string; id: string }> = [];
+  const denyingDb = {
+    async getDoc(coll: string, id: string) {
+      return mockDb.getDoc(coll, id);
+    },
+    async listByOrg(coll: string) {
+      if (coll === 'leads' || coll === 'research_evidence') return [];
+      return mockDb.listByOrg(coll, 'org-mumbai-test');
+    },
+    async createDoc(coll: string, data: Record<string, unknown>) {
+      if (coll === 'leads') {
+        const err = new Error('Firestore REST error (403): Missing or insufficient permissions.') as Error & {
+          status?: number;
+        };
+        err.status = 403;
+        throw err;
+      }
+      return mockDb.createDoc(coll, data);
+    },
+    async patchDoc(coll: string, id: string, updates: Record<string, unknown>) {
+      return mockDb.patchDoc(coll, id, updates);
+    },
+    async deleteDoc(coll: string, id: string) {
+      deleteCalls.push({ coll, id });
+    },
+  } as unknown as FirestoreRestClient;
+
+  const deniedSvc = new DiscoveryService(denyingDb, new OverpassProvider());
+  await assert.rejects(
+    () =>
+      deniedSvc.runOverpassDiscovery({
+        organisationId: 'org-mumbai-test',
+        campaignId: 'camp-mumbai-dental',
+        actorId: 'user-mumbai-test',
+        locationOverride: 'Mumbai, Maharashtra, India',
+        categoryOverride: 'Dental Clinics',
+        maxRecordsOverride: 2,
+      }),
+    (err: unknown) => (err as { status?: number })?.status === 403
+  );
+  assert.equal(deleteCalls.some((c) => c.coll === 'businesses'), true);
+
   clearOverpassCaches();
   const prevUrl = process.env.OVERPASS_API_URL;
   process.env.OVERPASS_API_URL = 'http://127.0.0.1:9/invalid-overpass';

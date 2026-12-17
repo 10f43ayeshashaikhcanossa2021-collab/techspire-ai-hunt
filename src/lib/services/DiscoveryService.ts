@@ -237,14 +237,24 @@ export class DiscoveryService {
       const sourceUrl = candidate.source_url ? candidate.source_url.slice(0, 500) : null;
       const sourceVerifiedAt = (candidate.source_verified_at || nowIso).slice(0, 64);
       const latitude =
-        typeof candidate.latitude === 'number' && Number.isFinite(candidate.latitude)
+        typeof candidate.latitude === 'number' &&
+        Number.isFinite(candidate.latitude) &&
+        candidate.latitude >= -90 &&
+        candidate.latitude <= 90
           ? candidate.latitude
           : null;
       const longitude =
-        typeof candidate.longitude === 'number' && Number.isFinite(candidate.longitude)
+        typeof candidate.longitude === 'number' &&
+        Number.isFinite(candidate.longitude) &&
+        candidate.longitude >= -180 &&
+        candidate.longitude <= 180
           ? candidate.longitude
           : null;
       const verificationStatus = candidate.verification_status || 'source_listed';
+
+      let createdBusinessId: string | null = null;
+      let createdLeadId: string | null = null;
+      let currentWriteCollection = 'businesses';
 
       try {
         const business = await this.db.createDoc(
@@ -271,7 +281,9 @@ export class DiscoveryService {
           },
           { hasUpdatedAt: false }
         );
+        createdBusinessId = business.id;
 
+        currentWriteCollection = 'leads';
         const insertedLead = await this.db.createDoc<Lead>('leads', {
           organisation_id: organisationId,
           campaign_id: campaign.id,
@@ -307,6 +319,24 @@ export class DiscoveryService {
           last_activity_at: nowIso,
           next_followup_at: null,
         });
+        createdLeadId = insertedLead.id;
+
+        currentWriteCollection = 'research_evidence';
+        await this.db.createDoc(
+          'research_evidence',
+          {
+            organisation_id: organisationId,
+            lead_id: insertedLead.id,
+            business_id: business.id,
+            evidence_kind: 'source',
+            source_name: candidate.source_name.slice(0, 120),
+            source_url: sourceUrl,
+            source_identifier: sourceRecordId,
+            evidence_type: candidate.evidence_type.slice(0, 80),
+            collected_at: sourceVerifiedAt,
+          },
+          { hasUpdatedAt: false }
+        );
 
         existingLeads.push({
           id: insertedLead.id,
@@ -334,23 +364,10 @@ export class DiscoveryService {
           sourceMap.set(`${candidate.source_name}::${sourceRecordId}`, insertedLead.id);
           sourceMap.set(`${sourceProvider}::${sourceRecordId}`, insertedLead.id);
         }
-
-        await this.db.createDoc(
-          'research_evidence',
-          {
-            organisation_id: organisationId,
-            lead_id: insertedLead.id,
-            business_id: business.id,
-            evidence_kind: 'source',
-            source_name: candidate.source_name.slice(0, 120),
-            source_url: sourceUrl,
-            source_identifier: sourceRecordId,
-            evidence_type: candidate.evidence_type.slice(0, 80),
-            collected_at: sourceVerifiedAt,
-          },
-          { hasUpdatedAt: false }
-        );
       } catch (err) {
+        if (!createdLeadId && createdBusinessId) {
+          await this.db.deleteDoc('businesses', createdBusinessId).catch(() => null);
+        }
         const errorObj = err instanceof Error ? err : new Error('Failed to persist lead record.');
         const status = (err as { status?: number })?.status;
         if (
@@ -359,6 +376,11 @@ export class DiscoveryService {
           (typeof status === 'number' && status >= 500) ||
           errorObj.message.includes('Firestore REST error')
         ) {
+          console.error('[DiscoveryService] Firestore persistence denied/failed:', {
+            collection: currentWriteCollection,
+            status: status || 500,
+            message: errorObj.message,
+          });
           throw errorObj;
         }
         failedCount++;
