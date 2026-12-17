@@ -1,4 +1,4 @@
-import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
+import type { FirestoreDebugInfo, FirestoreRestClient } from '@/lib/firebase/firestoreRest';
 import type { DiscoveryProvider } from '@/lib/providers/DiscoveryProvider';
 import {
   OverpassProvider,
@@ -63,6 +63,175 @@ interface SourceEvidenceDoc {
   evidence_kind: string;
   source_name?: string;
   source_identifier?: string | null;
+}
+
+const LEAD_REQUIRED_KEYS = [
+  'organisation_id',
+  'campaign_id',
+  'business_name',
+  'category',
+  'status',
+  'pipeline_stage',
+] as const;
+
+const LEAD_ALLOWED_CREATE_KEYS = new Set([
+  'id',
+  'organisation_id',
+  'campaign_id',
+  'business_id',
+  'business_name',
+  'category',
+  'address',
+  'locality',
+  'city',
+  'state',
+  'country',
+  'website_url',
+  'normalized_domain',
+  'public_phone',
+  'normalized_phone',
+  'public_email',
+  'source_provider',
+  'source_record_id',
+  'source_url',
+  'source_verified_at',
+  'latitude',
+  'longitude',
+  'verification_status',
+  'status',
+  'pipeline_stage',
+  'notes',
+  'owner_id',
+  'service_interest',
+  'deal_value',
+  'lost_reason',
+  'last_activity_at',
+  'next_followup_at',
+]);
+
+const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,160}$/;
+
+export function validateLeadCreatePayloadShape(payload: Record<string, unknown>): {
+  ok: boolean;
+  violations: string[];
+} {
+  const violations: string[] = [];
+
+  for (const reqKey of LEAD_REQUIRED_KEYS) {
+    if (!(reqKey in payload) || payload[reqKey] === undefined) {
+      violations.push(`missing_required_key:${reqKey}`);
+    }
+  }
+  for (const key of Object.keys(payload)) {
+    if (!LEAD_ALLOWED_CREATE_KEYS.has(key)) {
+      violations.push(`disallowed_key:${key}`);
+    }
+  }
+
+  if (typeof payload.organisation_id !== 'string' || !VALID_ID_RE.test(payload.organisation_id)) {
+    violations.push('invalid_id:organisation_id');
+  }
+  if (typeof payload.campaign_id !== 'string' || !VALID_ID_RE.test(payload.campaign_id)) {
+    violations.push('invalid_id:campaign_id');
+  }
+  if (typeof payload.business_name !== 'string' || payload.business_name.length < 1 || payload.business_name.length > 200) {
+    violations.push('invalid_string:business_name');
+  }
+  if (typeof payload.category !== 'string' || payload.category.length < 1 || payload.category.length > 120) {
+    violations.push('invalid_string:category');
+  }
+
+  const stringBounds: Array<[string, number]> = [
+    ['business_id', 128],
+    ['address', 300],
+    ['locality', 120],
+    ['city', 120],
+    ['state', 120],
+    ['country', 100],
+    ['website_url', 500],
+    ['normalized_domain', 255],
+    ['public_phone', 60],
+    ['normalized_phone', 60],
+    ['public_email', 160],
+    ['source_provider', 80],
+    ['source_record_id', 200],
+    ['source_url', 500],
+    ['source_verified_at', 64],
+    ['notes', 5000],
+    ['owner_id', 128],
+    ['service_interest', 200],
+    ['lost_reason', 500],
+    ['last_activity_at', 64],
+    ['next_followup_at', 64],
+  ];
+  for (const [key, maxLen] of stringBounds) {
+    const val = payload[key];
+    if (val !== undefined && val !== null) {
+      if (typeof val !== 'string' || val.length > maxLen) {
+        violations.push(`invalid_optional_string:${key}`);
+      }
+    }
+  }
+
+  const checkNum = (key: string, minVal: number, maxVal: number) => {
+    const val = payload[key];
+    if (val !== undefined && val !== null) {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < minVal || val > maxVal) {
+        violations.push(`invalid_number:${key}`);
+      }
+    }
+  };
+  checkNum('latitude', -90, 90);
+  checkNum('longitude', -180, 180);
+  checkNum('deal_value', 0, 1_000_000_000);
+
+  if (
+    payload.verification_status !== undefined &&
+    payload.verification_status !== null &&
+    !['source_listed', 'website_verified', 'contact_verified', 'insufficient_evidence'].includes(
+      String(payload.verification_status)
+    )
+  ) {
+    violations.push('invalid_enum:verification_status');
+  }
+  if (!['new', 'reviewed', 'skipped'].includes(String(payload.status))) {
+    violations.push('invalid_enum:status');
+  }
+  if (
+    ![
+      'New',
+      'Researched',
+      'Qualified',
+      'Pitch Ready',
+      'Contacted Manually',
+      'Responded',
+      'Interested',
+      'Not Interested',
+      'Meeting Scheduled',
+      'Proposal Shared',
+      'Won',
+      'Lost',
+    ].includes(String(payload.pipeline_stage))
+  ) {
+    violations.push('invalid_enum:pipeline_stage');
+  }
+
+  return { ok: violations.length === 0, violations };
+}
+
+function summarizePayloadShapeSafe(
+  payload: Record<string, unknown> | null
+): Record<string, string> | null {
+  if (!payload) return null;
+  const summary: Record<string, string> = {};
+  for (const [key, val] of Object.entries(payload)) {
+    if (val === null) summary[key] = 'null';
+    else if (typeof val === 'string') summary[key] = `string(len=${val.length})`;
+    else if (typeof val === 'number') summary[key] = `number(${val})`;
+    else if (typeof val === 'boolean') summary[key] = `boolean(${val})`;
+    else summary[key] = typeof val;
+  }
+  return summary;
 }
 
 export class DiscoveryService {
@@ -261,6 +430,7 @@ export class DiscoveryService {
       let createdBusinessId: string | null = null;
       let createdLeadId: string | null = null;
       let currentWriteCollection = 'businesses';
+      let currentLeadPayload: Record<string, unknown> | null = null;
 
       try {
         const business = await this.db.createDoc(
@@ -290,7 +460,7 @@ export class DiscoveryService {
         createdBusinessId = business.id;
 
         currentWriteCollection = 'leads';
-        const insertedLead = await this.db.createDoc<Lead>('leads', {
+        const leadPayload: Record<string, unknown> = {
           organisation_id: organisationId,
           campaign_id: campaign.id,
           business_id: business.id,
@@ -324,7 +494,17 @@ export class DiscoveryService {
           lost_reason: '',
           last_activity_at: nowIso,
           next_followup_at: null,
-        });
+        };
+        currentLeadPayload = leadPayload;
+
+        const leadShapeCheck = validateLeadCreatePayloadShape(leadPayload);
+        if (!leadShapeCheck.ok) {
+          throw new Error(
+            `Lead payload failed preflight schema check (${leadShapeCheck.violations.join(', ')})`
+          );
+        }
+
+        const insertedLead = await this.db.createDoc<Lead>('leads', leadPayload);
         createdLeadId = insertedLead.id;
 
         currentWriteCollection = 'research_evidence';
@@ -376,14 +556,50 @@ export class DiscoveryService {
         }
         const errorObj = err instanceof Error ? err : new Error('Failed to persist lead record.');
         const status = (err as { status?: number })?.status;
+        const firestoreDebug = (err as { firestoreDebug?: FirestoreDebugInfo })?.firestoreDebug;
         if (
           status === 401 ||
           status === 403 ||
           (typeof status === 'number' && status >= 500) ||
           errorObj.message.includes('Firestore REST error')
         ) {
+          const authDiag =
+            typeof this.db.getAuthDiagnostics === 'function'
+              ? this.db.getAuthDiagnostics()
+              : null;
+          const rulePreflight = currentLeadPayload
+            ? validateLeadCreatePayloadShape(currentLeadPayload)
+            : null;
           console.error(
-            `[DiscoveryService] Firestore persistence denied/failed on "${currentWriteCollection}" (${status || 500}): ${errorObj.message}`
+            `[DiscoveryService] Firestore persistence denied/failed on "${currentWriteCollection}" (${status || 500}): ${errorObj.message}`,
+            JSON.stringify({
+              function: 'DiscoveryService.persistRecords',
+              collection: currentWriteCollection,
+              httpMethod: firestoreDebug?.httpMethod || 'POST',
+              endpointUrl: firestoreDebug?.endpointUrl || null,
+              databaseId: firestoreDebug?.databaseId || this.db.databaseId || null,
+              documentPath: firestoreDebug?.documentPath || null,
+              actorUid: actorId,
+              organisationId,
+              campaignId: campaign.id,
+              createdBusinessId,
+              businessCreateSucceeded: Boolean(createdBusinessId),
+              hasBearerToken: firestoreDebug?.hasBearerToken ?? authDiag?.hasBearerToken ?? null,
+              tokenUid: firestoreDebug?.tokenUid ?? authDiag?.uid ?? null,
+              tokenEmailVerified:
+                firestoreDebug?.tokenEmailVerified ?? authDiag?.emailVerified ?? null,
+              firestoreStatus: firestoreDebug?.firestoreStatus || null,
+              firestoreDetails: firestoreDebug?.firestoreDetails || null,
+              rulePreflight,
+              leadPayloadShape: summarizePayloadShapeSafe(currentLeadPayload),
+              diagnosisHint:
+                status === 403 &&
+                currentWriteCollection === 'leads' &&
+                Boolean(createdBusinessId) &&
+                rulePreflight?.ok
+                  ? `businesses create succeeded with identical auth/membership/campaign checks; check deployed /leads/{leadId} rules on database "${firestoreDebug?.databaseId || this.db.databaseId || 'unknown'}" (e.g. ensure latest firestore.rules with provenance fields is published to the named database rather than "(default)").`
+                  : null,
+            })
           );
           throw errorObj;
         }

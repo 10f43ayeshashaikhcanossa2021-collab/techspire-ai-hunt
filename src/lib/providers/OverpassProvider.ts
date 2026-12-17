@@ -273,11 +273,18 @@ const overpassQueryCache = new Map<
   }
 >();
 
+const mirrorCooldowns = new Map<string, number>();
+const MIRROR_COOLDOWN_MS = 2 * 60 * 1000;
+const PER_MIRROR_TIMEOUT_MS = 13_000;
+const OVERPASS_QL_TIMEOUT_SEC = 12;
+const OVERALL_QUERY_BUDGET_MS = 42_000;
+
 let lastNominatimCallAt = 0;
 
 export function clearOverpassCaches() {
   geocodeCache.clear();
   overpassQueryCache.clear();
+  mirrorCooldowns.clear();
   lastNominatimCallAt = 0;
 }
 
@@ -332,10 +339,10 @@ export function resolveOverpassMirrors(bbox: [number, number, number, number]): 
   }
 
   const globalPool = [
+    'https://overpass.openstreetmap.fr/api/interpreter',
     'https://overpass-api.de/api/interpreter',
     'https://lz4.overpass-api.de/api/interpreter',
     'https://z.overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter',
   ];
 
   for (const m of globalPool) {
@@ -502,8 +509,8 @@ export class OverpassProvider implements DiscoveryProvider {
 
     const midLat = (south + north) / 2;
     const midLon = (west + east) / 2;
-    const halfLat = Math.min(Math.abs(north - south) / 2, 0.3);
-    const halfLon = Math.min(Math.abs(east - west) / 2, 0.35);
+    const halfLat = Math.min(Math.max(Math.abs(north - south) / 2, 0.015), 0.3);
+    const halfLon = Math.min(Math.max(Math.abs(east - west) / 2, 0.015), 0.35);
 
     const displayName = places[0].display_name;
     const inferredCountry = displayName.split(',').pop()?.trim() || '';
@@ -534,13 +541,10 @@ export class OverpassProvider implements DiscoveryProvider {
     const cappedLimit = Math.min(Math.max((limit + offset) * 2, 20), 500);
 
     const clauses = tagFilters
-      .map(
-        ([k, v]) =>
-          `  node["${k}"="${v}"]["name"](${bboxStr});\n  way["${k}"="${v}"]["name"](${bboxStr});\n  relation["${k}"="${v}"]["name"](${bboxStr});`
-      )
+      .map(([k, v]) => `  nwr["${k}"="${v}"]["name"];`)
       .join('\n');
 
-    return `[out:json][timeout:25];\n(\n${clauses}\n);\nout center tags ${cappedLimit};`;
+    return `[out:json][timeout:${OVERPASS_QL_TIMEOUT_SEC}][bbox:${bboxStr}];\n(\n${clauses}\n);\nout center tags ${cappedLimit};`;
   }
 
   private async executeOverpassQuery(
@@ -552,10 +556,26 @@ export class OverpassProvider implements DiscoveryProvider {
       return { ...cached.value, cacheHit: true };
     }
 
+    const now = Date.now();
+    const healthyMirrors = mirrors.filter((m) => (mirrorCooldowns.get(m) || 0) <= now);
+    const cooledMirrors = mirrors.filter((m) => (mirrorCooldowns.get(m) || 0) > now);
+    const orderedMirrors = [...healthyMirrors, ...cooledMirrors];
+
     let lastError: Error | null = null;
+    const attemptNotes: string[] = [];
     const start = Date.now();
 
-    for (const mirrorUrl of mirrors) {
+    for (const mirrorUrl of orderedMirrors) {
+      const elapsed = Date.now() - start;
+      const remainingBudget = OVERALL_QUERY_BUDGET_MS - elapsed;
+      if (attemptNotes.length > 0 && remainingBudget < 3_000) {
+        break;
+      }
+      const timeoutMs = Math.min(
+        PER_MIRROR_TIMEOUT_MS,
+        Math.max(4_000, remainingBudget)
+      );
+
       try {
         console.log(`[OverpassProvider] Querying endpoint: ${mirrorUrl}`);
         const res = await fetch(mirrorUrl, {
@@ -566,25 +586,31 @@ export class OverpassProvider implements DiscoveryProvider {
             Accept: 'application/json',
           },
           body: new URLSearchParams({ data: ql }).toString(),
-          signal: AbortSignal.timeout(18000),
+          signal: AbortSignal.timeout(timeoutMs),
         });
 
         if (res.status === 502 || res.status === 504 || res.status === 429) {
-          console.warn(
-            `[OverpassProvider] Endpoint ${mirrorUrl} returned HTTP ${res.status}. Trying next mirror.`
+          const reason = `HTTP ${res.status}`;
+          mirrorCooldowns.set(mirrorUrl, Date.now() + MIRROR_COOLDOWN_MS);
+          console.info(
+            `[OverpassProvider] Mirror ${mirrorUrl} returned ${reason}; trying next mirror.`
           );
-          lastError = new Error(`Endpoint ${mirrorUrl} returned HTTP ${res.status}`);
-          if (res.status === 429) {
-            await new Promise((r) => setTimeout(r, 800));
+          attemptNotes.push(`${mirrorUrl}: ${reason}`);
+          lastError = new Error(`Endpoint ${mirrorUrl} returned ${reason}`);
+          if (res.status === 429 && remainingBudget > 4_000) {
+            await new Promise((r) => setTimeout(r, 500));
           }
           continue;
         }
 
         if (!res.ok) {
-          console.warn(
-            `[OverpassProvider] Endpoint ${mirrorUrl} returned HTTP ${res.status}. Trying next mirror.`
+          const reason = `HTTP ${res.status}`;
+          mirrorCooldowns.set(mirrorUrl, Date.now() + MIRROR_COOLDOWN_MS);
+          console.info(
+            `[OverpassProvider] Mirror ${mirrorUrl} returned ${reason}; trying next mirror.`
           );
-          lastError = new Error(`Endpoint ${mirrorUrl} returned HTTP ${res.status}`);
+          attemptNotes.push(`${mirrorUrl}: ${reason}`);
+          lastError = new Error(`Endpoint ${mirrorUrl} returned ${reason}`);
           continue;
         }
 
@@ -593,9 +619,11 @@ export class OverpassProvider implements DiscoveryProvider {
         try {
           parsed = JSON.parse(text) as OverpassResponse;
         } catch {
-          console.warn(
-            `[OverpassProvider] Endpoint ${mirrorUrl} returned non-JSON payload. Trying next mirror.`
+          mirrorCooldowns.set(mirrorUrl, Date.now() + MIRROR_COOLDOWN_MS);
+          console.info(
+            `[OverpassProvider] Mirror ${mirrorUrl} returned non-JSON payload; trying next mirror.`
           );
+          attemptNotes.push(`${mirrorUrl}: non-JSON`);
           lastError = new Error(`Non-JSON response from ${mirrorUrl}`);
           continue;
         }
@@ -604,13 +632,16 @@ export class OverpassProvider implements DiscoveryProvider {
           parsed.remark &&
           /runtime error|timed out|quota|rate/i.test(parsed.remark)
         ) {
-          console.warn(
-            `[OverpassProvider] Endpoint ${mirrorUrl} returned remark: ${parsed.remark}. Trying next mirror.`
+          mirrorCooldowns.set(mirrorUrl, Date.now() + MIRROR_COOLDOWN_MS);
+          console.info(
+            `[OverpassProvider] Mirror ${mirrorUrl} returned remark (${parsed.remark}); trying next mirror.`
           );
+          attemptNotes.push(`${mirrorUrl}: ${parsed.remark}`);
           lastError = new Error(`Overpass mirror remark (${mirrorUrl}): ${parsed.remark}`);
           continue;
         }
 
+        mirrorCooldowns.delete(mirrorUrl);
         const result = {
           payload: parsed,
           usedMirror: mirrorUrl,
@@ -620,11 +651,18 @@ export class OverpassProvider implements DiscoveryProvider {
         return { ...result, cacheHit: false };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[OverpassProvider] Request to ${mirrorUrl} failed (${msg}). Trying next mirror...`);
+        mirrorCooldowns.set(mirrorUrl, Date.now() + MIRROR_COOLDOWN_MS);
+        console.info(
+          `[OverpassProvider] Mirror ${mirrorUrl} unavailable (${msg}); trying next mirror.`
+        );
+        attemptNotes.push(`${mirrorUrl}: ${msg}`);
         lastError = err instanceof Error ? err : new Error(msg);
       }
     }
 
+    console.error(
+      `[OverpassProvider] All Overpass mirrors unavailable (${attemptNotes.join(' | ')})`
+    );
     throw new Error(
       `OpenStreetMap / Overpass API servers are currently unavailable (${lastError?.message || 'timeout'}). No placeholder data was generated — please retry or upload a verified CSV.`
     );

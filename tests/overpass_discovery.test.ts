@@ -44,17 +44,20 @@ test('resolveOsmTagFilters maps singular, plural, compound, and synonyms accurat
 });
 
 test('resolveOverpassMirrors selects geographically closest mirrors for Asia, NA, and Europe', () => {
-  // Mumbai, India (18.9°N, 72.8°E) -> Asia mirror
+  // Mumbai, India (18.9°N, 72.8°E) -> Asia mirror then global openstreetmap.fr mirror
   const mumbaiMirrors = resolveOverpassMirrors([18.89, 72.77, 19.26, 72.98]);
   assert.equal(mumbaiMirrors[0], 'https://ovp.dresel.systems/api-as/interpreter');
+  assert.equal(mumbaiMirrors[1], 'https://overpass.openstreetmap.fr/api/interpreter');
 
-  // Austin, TX, USA (30.2°N, -97.7°W) -> North America mirror
+  // Austin, TX, USA (30.2°N, -97.7°W) -> North America mirror then global openstreetmap.fr mirror
   const austinMirrors = resolveOverpassMirrors([30.1, -97.9, 30.4, -97.6]);
   assert.equal(austinMirrors[0], 'https://ovp.dresel.systems/api-na/interpreter');
+  assert.equal(austinMirrors[1], 'https://overpass.openstreetmap.fr/api/interpreter');
 
-  // London, UK (51.5°N, -0.1°W) -> Europe mirror
+  // London, UK (51.5°N, -0.1°W) -> Europe mirror then global openstreetmap.fr mirror
   const londonMirrors = resolveOverpassMirrors([51.4, -0.2, 51.6, 0.1]);
   assert.equal(londonMirrors[0], 'https://ovp.dresel.systems/api/interpreter');
+  assert.equal(londonMirrors[1], 'https://overpass.openstreetmap.fr/api/interpreter');
 });
 
 test('OverpassProvider executes real live discovery for Mumbai Restaurants', async () => {

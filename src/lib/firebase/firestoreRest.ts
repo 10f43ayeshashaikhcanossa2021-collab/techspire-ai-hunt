@@ -121,25 +121,109 @@ function stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+export interface FirestoreDebugInfo {
+  httpMethod: string;
+  endpointUrl: string;
+  projectId: string;
+  databaseId: string;
+  collection: string | null;
+  documentPath: string | null;
+  hasBearerToken: boolean;
+  tokenUid: string | null;
+  tokenEmailVerified: boolean | null;
+  firestoreStatus: string | null;
+  firestoreCode: number;
+  firestoreMessage: string;
+  firestoreDetails?: unknown[];
+}
+
+export class FirestoreRestError extends Error {
+  status: number;
+  firestoreDebug: FirestoreDebugInfo;
+
+  constructor(message: string, status: number, firestoreDebug: FirestoreDebugInfo) {
+    super(message);
+    this.name = 'FirestoreRestError';
+    this.status = status;
+    this.firestoreDebug = firestoreDebug;
+  }
+}
+
+function decodeJwtClaimsSafe(idToken: string): {
+  uid: string | null;
+  emailVerified: boolean | null;
+} {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length < 2) return { uid: null, emailVerified: null };
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = Buffer.from(b64, 'base64').toString('utf8');
+    const payload = JSON.parse(json) as {
+      sub?: unknown;
+      user_id?: unknown;
+      email_verified?: unknown;
+    };
+    const uid =
+      typeof payload.sub === 'string'
+        ? payload.sub
+        : typeof payload.user_id === 'string'
+        ? payload.user_id
+        : null;
+    const emailVerified =
+      typeof payload.email_verified === 'boolean' ? payload.email_verified : null;
+    return { uid, emailVerified };
+  } catch {
+    return { uid: null, emailVerified: null };
+  }
+}
+
 export class FirestoreRestClient {
-  private readonly rootDocumentPath: string;
+  readonly projectId: string;
+  readonly databaseId: string;
+  readonly rootDocumentPath: string;
   private readonly baseUrl: string;
 
   constructor(private readonly idToken: string) {
-    this.rootDocumentPath = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+    this.projectId = firebaseConfig.projectId;
+    this.databaseId = firebaseConfig.firestoreDatabaseId;
+    this.rootDocumentPath = `projects/${this.projectId}/databases/${this.databaseId}/documents`;
     this.baseUrl = `https://firestore.googleapis.com/v1/${this.rootDocumentPath}`;
   }
 
-  private docPath(collectionName: string, docId: string): string {
+  getAuthDiagnostics(): {
+    hasBearerToken: boolean;
+    uid: string | null;
+    emailVerified: boolean | null;
+  } {
+    const hasBearerToken = Boolean(this.idToken && this.idToken.trim().length > 0);
+    if (!hasBearerToken) {
+      return { hasBearerToken: false, uid: null, emailVerified: null };
+    }
+    return {
+      hasBearerToken: true,
+      ...decodeJwtClaimsSafe(this.idToken),
+    };
+  }
+
+  getDocumentPath(collectionName: string, docId: string): string {
     return `${this.rootDocumentPath}/${collectionName}/${docId}`;
+  }
+
+  private docPath(collectionName: string, docId: string): string {
+    return this.getDocumentPath(collectionName, docId);
   }
 
   private docUrl(collectionName: string, docId: string): string {
     return `${this.baseUrl}/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
   }
 
-  private async requestJson<T>(url: string, init: RequestInit): Promise<T> {
+  private async requestJson<T>(
+    url: string,
+    init: RequestInit,
+    context?: { collection?: string; documentPath?: string }
+  ): Promise<T> {
     const headers = new Headers(init.headers);
+    const hasBearerToken = Boolean(this.idToken && this.idToken.trim().length > 0);
     headers.set('Authorization', `Bearer ${this.idToken}`);
     if (init.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
@@ -162,17 +246,44 @@ export class FirestoreRestClient {
     }
 
     if (!res.ok) {
-      const errObj = parsed as { error?: { message?: string; status?: string } } | null;
+      const errObj = parsed as {
+        error?: {
+          code?: number;
+          message?: string;
+          status?: string;
+          details?: unknown[];
+        };
+      } | null;
       const errMsg =
         errObj?.error?.message ||
         (typeof parsed === 'string' && parsed.slice(0, 300)) ||
         res.statusText ||
         'Firestore REST request failed';
-      const err = new Error(`Firestore REST error (${res.status}): ${errMsg}`) as Error & {
-        status?: number;
+      const claims = hasBearerToken
+        ? decodeJwtClaimsSafe(this.idToken)
+        : { uid: null, emailVerified: null };
+      const debugInfo: FirestoreDebugInfo = {
+        httpMethod: (init.method || 'GET').toUpperCase(),
+        endpointUrl: url,
+        projectId: this.projectId,
+        databaseId: this.databaseId,
+        collection: context?.collection || null,
+        documentPath: context?.documentPath || null,
+        hasBearerToken,
+        tokenUid: claims.uid,
+        tokenEmailVerified: claims.emailVerified,
+        firestoreStatus: errObj?.error?.status || null,
+        firestoreCode: errObj?.error?.code || res.status,
+        firestoreMessage: errMsg,
+        firestoreDetails: Array.isArray(errObj?.error?.details)
+          ? errObj.error.details
+          : undefined,
       };
-      err.status = res.status;
-      throw err;
+      throw new FirestoreRestError(
+        `Firestore REST error (${res.status}): ${errMsg}`,
+        res.status,
+        debugInfo
+      );
     }
 
     return parsed as T;
@@ -194,7 +305,8 @@ export class FirestoreRestClient {
     try {
       const doc = await this.requestJson<FirestoreDocument>(
         this.docUrl(collectionName, docId),
-        { method: 'GET' }
+        { method: 'GET' },
+        { collection: collectionName, documentPath: this.docPath(collectionName, docId) }
       );
       return this.decodeDocument<T>(doc, docId);
     } catch (error) {
@@ -279,7 +391,7 @@ export class FirestoreRestClient {
     return items;
   }
 
-  async createDoc<T = Record<string, unknown>>(
+  buildCreateCommitWrite(
     collectionName: string,
     data: Record<string, unknown>,
     options?: {
@@ -287,7 +399,14 @@ export class FirestoreRestClient {
       hasCreatedAt?: boolean;
       hasUpdatedAt?: boolean;
     }
-  ): Promise<T & { id: string }> {
+  ): {
+    id: string;
+    documentPath: string;
+    hasCreatedAt: boolean;
+    hasUpdatedAt: boolean;
+    cleanData: Record<string, unknown>;
+    write: Record<string, unknown>;
+  } {
     const id = options?.id || (typeof data.id === 'string' && data.id) || crypto.randomUUID();
     const hasCreatedAt = options?.hasCreatedAt !== false;
     const hasUpdatedAt = options?.hasUpdatedAt !== false;
@@ -307,9 +426,10 @@ export class FirestoreRestClient {
       updateTransforms.push({ fieldPath: 'updated_at', setToServerValue: 'REQUEST_TIME' });
     }
 
+    const documentPath = this.docPath(collectionName, id);
     const write: Record<string, unknown> = {
       update: {
-        name: this.docPath(collectionName, id),
+        name: documentPath,
         fields: encodeFirestoreFields(cleanData),
       },
       currentDocument: { exists: false },
@@ -318,12 +438,28 @@ export class FirestoreRestClient {
       write.updateTransforms = updateTransforms;
     }
 
+    return { id, documentPath, hasCreatedAt, hasUpdatedAt, cleanData, write };
+  }
+
+  async createDoc<T = Record<string, unknown>>(
+    collectionName: string,
+    data: Record<string, unknown>,
+    options?: {
+      id?: string;
+      hasCreatedAt?: boolean;
+      hasUpdatedAt?: boolean;
+    }
+  ): Promise<T & { id: string }> {
+    const { id, documentPath, hasCreatedAt, hasUpdatedAt, cleanData, write } =
+      this.buildCreateCommitWrite(collectionName, data, options);
+
     const commitRes = await this.requestJson<FirestoreCommitResponse>(
       `${this.baseUrl}:commit`,
       {
         method: 'POST',
         body: JSON.stringify({ writes: [write] }),
-      }
+      },
+      { collection: collectionName, documentPath }
     );
 
     const serverTime = commitRes.writeResults?.[0]?.updateTime || new Date().toISOString();
@@ -363,9 +499,10 @@ export class FirestoreRestClient {
       return current;
     }
 
+    const documentPath = this.docPath(collectionName, docId);
     const write: Record<string, unknown> = {
       update: {
-        name: this.docPath(collectionName, docId),
+        name: documentPath,
         fields: encodeFirestoreFields(cleanUpdates),
       },
       updateMask: {
@@ -377,10 +514,14 @@ export class FirestoreRestClient {
       write.updateTransforms = updateTransforms;
     }
 
-    await this.requestJson<FirestoreCommitResponse>(`${this.baseUrl}:commit`, {
-      method: 'POST',
-      body: JSON.stringify({ writes: [write] }),
-    });
+    await this.requestJson<FirestoreCommitResponse>(
+      `${this.baseUrl}:commit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ writes: [write] }),
+      },
+      { collection: collectionName, documentPath }
+    );
 
     const updated = await this.getDoc<T>(collectionName, docId);
     if (!updated) {
