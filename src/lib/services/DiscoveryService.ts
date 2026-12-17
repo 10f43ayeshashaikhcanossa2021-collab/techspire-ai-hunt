@@ -7,6 +7,7 @@ import {
 import { parseAndValidateCsv, type CsvRowError } from '@/lib/providers/CsvImportProvider';
 import { DeduplicationService } from '@/lib/services/DeduplicationService';
 import { JobRunnerService } from '@/lib/services/JobRunnerService';
+import { collectAndLogLeadWrite403Diagnostic } from '@/lib/services/LeadPersistenceDiagnostics';
 import {
   WebsiteDiscoveryService,
   normalizeBrandKey,
@@ -16,6 +17,11 @@ import {
   normalizeDomain,
   normalizePhone,
 } from '@/lib/utils/normalization';
+import {
+  buildCanonicalBusinessCreatePayload,
+  buildCanonicalLeadCreatePayload,
+  validateLeadCreatePayloadShape,
+} from '@/lib/validation/leadPayload';
 import type {
   Campaign,
   DiscoveredBusinessRecord,
@@ -23,6 +29,8 @@ import type {
   Lead,
   LeadVerificationStatus,
 } from '@/types/domain';
+
+export { validateLeadCreatePayloadShape };
 
 export interface DiscoveryRunSummary {
   job: DiscoveryJob;
@@ -36,6 +44,12 @@ export interface DiscoveryRunSummary {
   duplicateCount: number;
   phoneNoticeCount: number;
   websitesVerifiedCount?: number;
+  failedCount?: number;
+  failedRecords?: Array<{
+    businessName: string;
+    stage: string;
+    reason: string;
+  }>;
   savedLeadIds: string[];
   sourceReferences?: Array<{
     leadId: string;
@@ -70,171 +84,6 @@ interface SourceEvidenceDoc {
   evidence_kind: string;
   source_name?: string;
   source_identifier?: string | null;
-}
-
-const LEAD_REQUIRED_KEYS = [
-  'organisation_id',
-  'campaign_id',
-  'business_name',
-  'category',
-  'status',
-  'pipeline_stage',
-] as const;
-
-const LEAD_ALLOWED_CREATE_KEYS = new Set([
-  'id',
-  'organisation_id',
-  'campaign_id',
-  'business_id',
-  'business_name',
-  'category',
-  'address',
-  'locality',
-  'city',
-  'state',
-  'country',
-  'website_url',
-  'normalized_domain',
-  'public_phone',
-  'normalized_phone',
-  'public_email',
-  'source_provider',
-  'source_record_id',
-  'source_url',
-  'source_verified_at',
-  'latitude',
-  'longitude',
-  'verification_status',
-  'website_confidence',
-  'website_discovery_source',
-  'website_verified_at',
-  'status',
-  'pipeline_stage',
-  'notes',
-  'owner_id',
-  'service_interest',
-  'deal_value',
-  'lost_reason',
-  'last_activity_at',
-  'next_followup_at',
-]);
-
-const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,160}$/;
-
-export function validateLeadCreatePayloadShape(payload: Record<string, unknown>): {
-  ok: boolean;
-  violations: string[];
-} {
-  const violations: string[] = [];
-
-  for (const reqKey of LEAD_REQUIRED_KEYS) {
-    if (!(reqKey in payload) || payload[reqKey] === undefined) {
-      violations.push(`missing_required_key:${reqKey}`);
-    }
-  }
-  for (const key of Object.keys(payload)) {
-    if (!LEAD_ALLOWED_CREATE_KEYS.has(key)) {
-      violations.push(`disallowed_key:${key}`);
-    }
-  }
-
-  if (typeof payload.organisation_id !== 'string' || !VALID_ID_RE.test(payload.organisation_id)) {
-    violations.push('invalid_id:organisation_id');
-  }
-  if (typeof payload.campaign_id !== 'string' || !VALID_ID_RE.test(payload.campaign_id)) {
-    violations.push('invalid_id:campaign_id');
-  }
-  if (typeof payload.business_name !== 'string' || payload.business_name.length < 1 || payload.business_name.length > 200) {
-    violations.push('invalid_string:business_name');
-  }
-  if (typeof payload.category !== 'string' || payload.category.length < 1 || payload.category.length > 120) {
-    violations.push('invalid_string:category');
-  }
-
-  const stringBounds: Array<[string, number]> = [
-    ['business_id', 128],
-    ['address', 300],
-    ['locality', 120],
-    ['city', 120],
-    ['state', 120],
-    ['country', 100],
-    ['website_url', 500],
-    ['normalized_domain', 255],
-    ['public_phone', 60],
-    ['normalized_phone', 60],
-    ['public_email', 160],
-    ['source_provider', 80],
-    ['source_record_id', 200],
-    ['source_url', 500],
-    ['source_verified_at', 64],
-    ['website_discovery_source', 80],
-    ['website_verified_at', 64],
-    ['notes', 5000],
-    ['owner_id', 128],
-    ['service_interest', 200],
-    ['lost_reason', 500],
-    ['last_activity_at', 64],
-    ['next_followup_at', 64],
-  ];
-  for (const [key, maxLen] of stringBounds) {
-    const val = payload[key];
-    if (val !== undefined && val !== null) {
-      if (typeof val !== 'string' || val.length > maxLen) {
-        violations.push(`invalid_optional_string:${key}`);
-      }
-    }
-  }
-
-  const checkNum = (key: string, minVal: number, maxVal: number) => {
-    const val = payload[key];
-    if (val !== undefined && val !== null) {
-      if (typeof val !== 'number' || !Number.isFinite(val) || val < minVal || val > maxVal) {
-        violations.push(`invalid_number:${key}`);
-      }
-    }
-  };
-  checkNum('latitude', -90, 90);
-  checkNum('longitude', -180, 180);
-  checkNum('website_confidence', 0, 100);
-  checkNum('deal_value', 0, 1_000_000_000);
-
-  if (
-    payload.verification_status !== undefined &&
-    payload.verification_status !== null &&
-    ![
-      'source_listed',
-      'website_verified',
-      'website_unverified',
-      'website_not_found',
-      'contact_verified',
-      'insufficient_evidence',
-    ].includes(String(payload.verification_status))
-  ) {
-    violations.push('invalid_enum:verification_status');
-  }
-  if (!['new', 'reviewed', 'skipped'].includes(String(payload.status))) {
-    violations.push('invalid_enum:status');
-  }
-  if (
-    ![
-      'New',
-      'Researched',
-      'Qualified',
-      'Pitch Ready',
-      'Contacted Manually',
-      'Responded',
-      'Interested',
-      'Not Interested',
-      'Meeting Scheduled',
-      'Proposal Shared',
-      'Won',
-      'Lost',
-    ].includes(String(payload.pipeline_stage))
-  ) {
-    violations.push('invalid_enum:pipeline_stage');
-  }
-
-  return { ok: violations.length === 0, violations };
 }
 
 function summarizePayloadShapeSafe(
@@ -320,6 +169,8 @@ export class DiscoveryService {
     websitesVerifiedCount: number;
     rejectedCount: number;
     rejectedReasons: Record<string, number>;
+    failedCount: number;
+    failedRecords: Array<{ businessName: string; stage: string; reason: string }>;
     savedLeadIds: string[];
     sourceReferences: NonNullable<DiscoveryRunSummary['sourceReferences']>;
   }> {
@@ -382,6 +233,7 @@ export class DiscoveryService {
     let rejectedCount = 0;
     const rejectedReasons: Record<string, number> = {};
     let failedCount = 0;
+    const failedRecords: Array<{ businessName: string; stage: string; reason: string }> = [];
     let lastSaveError: Error | null = null;
     const savedLeadIds: string[] = [];
     const sourceReferences: NonNullable<DiscoveryRunSummary['sourceReferences']> = [];
@@ -535,74 +387,78 @@ export class DiscoveryService {
       let createdBusinessId: string | null = null;
       let createdLeadId: string | null = null;
       let currentWriteCollection = 'businesses';
+      let currentPersistenceStage = 'businesses_create';
       let currentLeadPayload: Record<string, unknown> | null = null;
 
       try {
+        const businessPayload = buildCanonicalBusinessCreatePayload({
+          organisationId,
+          campaignId: campaign.id,
+          businessName: candidate.business_name,
+          category: candidate.category,
+          address: candidate.address,
+          locality: candidate.locality,
+          city: candidate.city,
+          state: candidate.state,
+          country: candidate.country || campaign.country,
+          websiteUrl: resolvedWebsiteUrl,
+          normalizedDomain,
+          publicPhone: candidate.public_phone,
+          normalizedPhone,
+          publicEmail: candidate.public_email,
+          sourceName: candidate.source_name,
+          sourceUrl,
+          sourceIdentifier: sourceRecordId,
+          evidenceType: candidate.evidence_type,
+        });
+
         const business = await this.db.createDoc(
           'businesses',
-          {
-            organisation_id: organisationId,
-            campaign_id: campaign.id,
-            business_name: candidate.business_name.slice(0, 200),
-            category: candidate.category.slice(0, 120),
-            address: (candidate.address || '').slice(0, 300),
-            locality: (candidate.locality || '').slice(0, 120),
-            city: (candidate.city || '').slice(0, 120),
-            state: (candidate.state || '').slice(0, 120),
-            country: (candidate.country || campaign.country || '').slice(0, 100),
-            website_url: resolvedWebsiteUrl ? resolvedWebsiteUrl.slice(0, 500) : null,
-            normalized_domain: normalizedDomain,
-            public_phone: candidate.public_phone ? candidate.public_phone.slice(0, 60) : null,
-            normalized_phone: normalizedPhone,
-            public_email: candidate.public_email ? candidate.public_email.slice(0, 160) : null,
-            source_name: candidate.source_name.slice(0, 120),
-            source_url: sourceUrl,
-            source_identifier: sourceRecordId,
-            evidence_type: candidate.evidence_type.slice(0, 80),
-          },
+          businessPayload,
           { hasUpdatedAt: false }
         );
         createdBusinessId = business.id;
 
         currentWriteCollection = 'leads';
-        const leadPayload: Record<string, unknown> = {
-          organisation_id: organisationId,
-          campaign_id: campaign.id,
-          business_id: business.id,
-          business_name: candidate.business_name.slice(0, 200),
-          category: candidate.category.slice(0, 120),
-          address: (candidate.address || '').slice(0, 300),
-          locality: (candidate.locality || '').slice(0, 120),
-          city: (candidate.city || '').slice(0, 120),
-          state: (candidate.state || '').slice(0, 120),
-          country: (candidate.country || campaign.country || '').slice(0, 100),
-          website_url: resolvedWebsiteUrl ? resolvedWebsiteUrl.slice(0, 500) : null,
-          normalized_domain: normalizedDomain,
-          public_phone: candidate.public_phone ? candidate.public_phone.slice(0, 60) : null,
-          normalized_phone: normalizedPhone,
-          public_email: candidate.public_email ? candidate.public_email.slice(0, 160) : null,
-          source_provider: sourceProvider,
-          source_record_id: sourceRecordId,
-          source_url: sourceUrl,
-          source_verified_at: sourceVerifiedAt,
+        currentPersistenceStage = 'leads_create';
+        const leadPayload = buildCanonicalLeadCreatePayload({
+          organisationId,
+          campaignId: campaign.id,
+          businessId: business.id,
+          businessName: candidate.business_name,
+          category: candidate.category,
+          address: candidate.address,
+          locality: candidate.locality,
+          city: candidate.city,
+          state: candidate.state,
+          country: candidate.country || campaign.country,
+          websiteUrl: resolvedWebsiteUrl,
+          normalizedDomain,
+          publicPhone: candidate.public_phone,
+          normalizedPhone,
+          publicEmail: candidate.public_email,
+          sourceProvider,
+          sourceRecordId,
+          sourceUrl,
+          sourceVerifiedAt,
           latitude,
           longitude,
-          verification_status: verificationStatus,
-          website_confidence: websiteConfidence,
-          website_discovery_source: websiteDiscoverySource.slice(0, 80),
-          website_verified_at: websiteVerifiedAt.slice(0, 64),
+          verificationStatus,
+          websiteConfidence,
+          websiteDiscoverySource,
+          websiteVerifiedAt,
           status: 'new',
-          pipeline_stage: 'New',
+          pipelineStage: 'New',
           notes: isPhoneNotice
             ? 'Note: Shares a public phone number with another record; kept separate because business name/address/domain differ.'
             : '',
-          owner_id: null,
-          service_interest: '',
-          deal_value: null,
-          lost_reason: '',
-          last_activity_at: nowIso,
-          next_followup_at: null,
-        };
+          ownerId: null,
+          serviceInterest: '',
+          dealValue: null,
+          lostReason: '',
+          lastActivityAt: nowIso,
+          nextFollowupAt: null,
+        });
         currentLeadPayload = leadPayload;
 
         const leadShapeCheck = validateLeadCreatePayloadShape(leadPayload);
@@ -616,6 +472,7 @@ export class DiscoveryService {
         createdLeadId = insertedLead.id;
 
         currentWriteCollection = 'research_evidence';
+        currentPersistenceStage = 'research_evidence_create';
         await this.db.createDoc(
           'research_evidence',
           {
@@ -700,6 +557,21 @@ export class DiscoveryService {
         const errorObj = err instanceof Error ? err : new Error('Failed to persist lead record.');
         const status = (err as { status?: number })?.status;
         const firestoreDebug = (err as { firestoreDebug?: FirestoreDebugInfo })?.firestoreDebug;
+
+        if (status === 403) {
+          await collectAndLogLeadWrite403Diagnostic({
+            db: this.db,
+            err,
+            collection: currentWriteCollection,
+            persistenceStage: currentPersistenceStage,
+            organisationId,
+            campaignId: campaign.id,
+            actorUid: actorId,
+            docId: createdLeadId || createdBusinessId || null,
+            leadPayload: currentLeadPayload,
+          }).catch(() => null);
+        }
+
         if (
           status === 401 ||
           status === 403 ||
@@ -718,6 +590,7 @@ export class DiscoveryService {
             JSON.stringify({
               function: 'DiscoveryService.persistRecords',
               collection: currentWriteCollection,
+              persistenceStage: currentPersistenceStage,
               httpMethod: firestoreDebug?.httpMethod || 'POST',
               endpointUrl: firestoreDebug?.endpointUrl || null,
               databaseId: firestoreDebug?.databaseId || this.db.databaseId || null,
@@ -747,6 +620,16 @@ export class DiscoveryService {
           throw errorObj;
         }
         failedCount++;
+        failedRecords.push({
+          businessName: candidate.business_name,
+          stage: currentPersistenceStage,
+          reason: errorObj.message.slice(0, 300),
+        });
+        console.warn('[DiscoveryService] Isolated lead persistence error (continuing batch):', {
+          businessName: candidate.business_name,
+          stage: currentPersistenceStage,
+          reason: errorObj.message,
+        });
         lastSaveError = errorObj;
         continue;
       }
@@ -778,6 +661,8 @@ export class DiscoveryService {
       websitesVerifiedCount,
       rejectedCount,
       rejectedReasons,
+      failedCount,
+      failedRecords,
       savedLeadIds,
       sourceReferences,
     };
@@ -906,9 +791,14 @@ export class DiscoveryService {
         duplicateCount: persisted.duplicateCount,
         phoneNoticeCount: persisted.phoneNoticeCount,
         websitesVerifiedCount: persisted.websitesVerifiedCount,
+        failedCount: persisted.failedCount,
+        failedRecords: persisted.failedRecords,
         savedLeadIds: persisted.savedLeadIds,
         sourceReferences: persisted.sourceReferences,
-        message,
+        message:
+          persisted.failedCount > 0
+            ? `${message} (${persisted.failedCount} record(s) failed validation/persistence.)`
+            : message,
         diagnosticDetails: {
           usedMirror: result.metadata.usedMirror,
           cacheHit: result.metadata.cacheHit,
@@ -1025,6 +915,8 @@ export class DiscoveryService {
         duplicateCount: persisted.duplicateCount,
         phoneNoticeCount: persisted.phoneNoticeCount,
         websitesVerifiedCount: persisted.websitesVerifiedCount,
+        failedCount: persisted.failedCount,
+        failedRecords: persisted.failedRecords,
         savedLeadIds: persisted.savedLeadIds,
         sourceReferences: persisted.sourceReferences,
         invalidCsvRows: parsedCsv.invalidRows,

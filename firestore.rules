@@ -46,6 +46,10 @@ service cloud.firestore {
       return val == null || (val is string && val.size() <= maxLen);
     }
 
+    function optTypeStr(val) {
+      return val == null || val is string;
+    }
+
     function optNum(val, minVal, maxVal) {
       return val == null || ((val is int || val is float) && val >= minVal && val <= maxVal);
     }
@@ -206,41 +210,41 @@ service cloud.firestore {
     function isValidLead(data) {
       return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'business_name', 'category', 'status', 'pipeline_stage', 'created_at', 'updated_at'])
         && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'business_id', 'business_name', 'category', 'address', 'locality', 'city', 'state', 'country', 'website_url', 'normalized_domain', 'public_phone', 'normalized_phone', 'public_email', 'source_provider', 'source_record_id', 'source_url', 'source_verified_at', 'latitude', 'longitude', 'verification_status', 'website_confidence', 'website_discovery_source', 'website_verified_at', 'status', 'pipeline_stage', 'notes', 'owner_id', 'service_interest', 'deal_value', 'lost_reason', 'last_activity_at', 'next_followup_at', 'created_at', 'updated_at'])
-        && isValidId(data.id)
-        && isValidId(data.organisation_id)
-        && isValidId(data.campaign_id)
-        && optStr(data.get('business_id', null), 128)
+        && data.id is string
+        && data.organisation_id is string
+        && data.campaign_id is string
+        && optStr(data.get('business_id', null), 160)
         && data.business_name is string && data.business_name.size() >= 1 && data.business_name.size() <= 200
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
-        && optStr(data.get('address', null), 300)
-        && optStr(data.get('locality', null), 120)
-        && optStr(data.get('city', null), 120)
-        && optStr(data.get('state', null), 120)
-        && optStr(data.get('country', null), 100)
+        && optTypeStr(data.get('address', null))
+        && optTypeStr(data.get('locality', null))
+        && optTypeStr(data.get('city', null))
+        && optTypeStr(data.get('state', null))
+        && optTypeStr(data.get('country', null))
         && optStr(data.get('website_url', null), 500)
-        && optStr(data.get('normalized_domain', null), 255)
-        && optStr(data.get('public_phone', null), 60)
-        && optStr(data.get('normalized_phone', null), 60)
+        && optTypeStr(data.get('normalized_domain', null))
+        && optTypeStr(data.get('public_phone', null))
+        && optTypeStr(data.get('normalized_phone', null))
         && optStr(data.get('public_email', null), 160)
-        && optStr(data.get('source_provider', null), 80)
-        && optStr(data.get('source_record_id', null), 200)
+        && optTypeStr(data.get('source_provider', null))
+        && optTypeStr(data.get('source_record_id', null))
         && optStr(data.get('source_url', null), 500)
-        && optStr(data.get('source_verified_at', null), 64)
+        && optTypeStr(data.get('source_verified_at', null))
         && optNum(data.get('latitude', null), -90, 90)
         && optNum(data.get('longitude', null), -180, 180)
         && (data.get('verification_status', null) == null || data.verification_status in ['source_listed', 'website_verified', 'website_unverified', 'website_not_found', 'contact_verified', 'insufficient_evidence'])
         && optNum(data.get('website_confidence', null), 0, 100)
-        && optStr(data.get('website_discovery_source', null), 80)
-        && optStr(data.get('website_verified_at', null), 64)
+        && optTypeStr(data.get('website_discovery_source', null))
+        && optTypeStr(data.get('website_verified_at', null))
         && data.status in ['new', 'reviewed', 'skipped']
         && data.pipeline_stage in ['New', 'Researched', 'Qualified', 'Pitch Ready', 'Contacted Manually', 'Responded', 'Interested', 'Not Interested', 'Meeting Scheduled', 'Proposal Shared', 'Won', 'Lost']
         && optStr(data.get('notes', null), 5000)
-        && optStr(data.get('owner_id', null), 128)
-        && optStr(data.get('service_interest', null), 200)
+        && optStr(data.get('owner_id', null), 160)
+        && optTypeStr(data.get('service_interest', null))
         && optNum(data.get('deal_value', null), 0, 1000000000)
-        && optStr(data.get('lost_reason', null), 500)
-        && optStr(data.get('last_activity_at', null), 64)
-        && optStr(data.get('next_followup_at', null), 64)
+        && optTypeStr(data.get('lost_reason', null))
+        && optTypeStr(data.get('last_activity_at', null))
+        && optTypeStr(data.get('next_followup_at', null))
         && data.created_at is timestamp
         && data.updated_at is timestamp;
     }

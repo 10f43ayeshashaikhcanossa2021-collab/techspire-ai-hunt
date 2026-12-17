@@ -209,7 +209,10 @@ export class FirestoreRestClient {
     this.projectId = firebaseConfig.projectId;
     this.databaseId = firebaseConfig.firestoreDatabaseId;
     this.rootDocumentPath = `projects/${this.projectId}/databases/${this.databaseId}/documents`;
-    this.baseUrl = `https://firestore.googleapis.com/v1/${this.rootDocumentPath}`;
+    const emulatorHost = process.env.FIRESTORE_EMULATOR_HOST?.trim();
+    this.baseUrl = emulatorHost
+      ? `http://${emulatorHost.replace(/^https?:\/\//i, '')}/v1/${this.rootDocumentPath}`
+      : `https://firestore.googleapis.com/v1/${this.rootDocumentPath}`;
   }
 
   getAuthDiagnostics(): {

@@ -1,10 +1,16 @@
 import { NextResponse } from 'next/server';
 import { apiError, handleApiError, parseJsonBody, requireApiAuth } from '@/lib/server/apiHelpers';
+import { collectAndLogLeadWrite403Diagnostic } from '@/lib/services/LeadPersistenceDiagnostics';
 import {
   normalizeDomain,
   normalizePhone,
   normalizeWebsiteUrl,
 } from '@/lib/utils/normalization';
+import {
+  buildCanonicalBusinessCreatePayload,
+  buildCanonicalLeadCreatePayload,
+  validateLeadCreatePayloadShape,
+} from '@/lib/validation/leadPayload';
 import { leadCreateSchema } from '@/lib/validation/schemas';
 import type {
   AiAnalysis,
@@ -130,75 +136,103 @@ export async function POST(request: Request) {
       return apiError('Target campaign not found in your organisation.', 404);
     }
 
-    const websiteUrl = normalizeWebsiteUrl(d.website_url);
+    const websiteUrl = normalizeWebsiteUrl(d.website_url, { upgradeToHttps: true });
     const normalizedDomain = normalizeDomain(websiteUrl);
     const normalizedPhone = normalizePhone(d.public_phone);
     const nowIso = new Date().toISOString();
 
-    const business = await db.createDoc(
-      'businesses',
-      {
-        organisation_id: organisationId,
-        campaign_id: d.campaign_id,
-        business_name: d.business_name.slice(0, 200),
-        category: d.category.slice(0, 120),
-        address: d.address.slice(0, 300),
-        locality: d.locality.slice(0, 120),
-        city: d.city.slice(0, 120),
-        state: d.state.slice(0, 120),
-        country: d.country.slice(0, 100),
-        website_url: websiteUrl ? websiteUrl.slice(0, 500) : null,
-        normalized_domain: normalizedDomain,
-        public_phone: d.public_phone ? d.public_phone.slice(0, 60) : null,
-        normalized_phone: normalizedPhone,
-        public_email: d.public_email ? d.public_email.slice(0, 160) : null,
-        source_name: d.source_name.slice(0, 120),
-        source_url: d.source_url ? d.source_url.slice(0, 500) : null,
-        source_identifier: null,
-        evidence_type: 'manual_entry',
-      },
-      { hasUpdatedAt: false }
-    );
+    const businessPayload = buildCanonicalBusinessCreatePayload({
+      organisationId,
+      campaignId: d.campaign_id,
+      businessName: d.business_name,
+      category: d.category,
+      address: d.address,
+      locality: d.locality,
+      city: d.city,
+      state: d.state,
+      country: d.country,
+      websiteUrl,
+      normalizedDomain,
+      publicPhone: d.public_phone,
+      normalizedPhone,
+      publicEmail: d.public_email,
+      sourceName: d.source_name,
+      sourceUrl: d.source_url,
+      sourceIdentifier: null,
+      evidenceType: 'manual_entry',
+    });
 
-    const hasContactOrLocationEvidence = Boolean(
-      websiteUrl || d.public_phone || d.public_email || d.address
-    );
+    const business = await db.createDoc('businesses', businessPayload, { hasUpdatedAt: false });
 
-    const lead = await db.createDoc<Lead>('leads', {
-      organisation_id: organisationId,
-      campaign_id: d.campaign_id,
-      business_id: business.id,
-      business_name: d.business_name.slice(0, 200),
-      category: d.category.slice(0, 120),
-      address: d.address.slice(0, 300),
-      locality: d.locality.slice(0, 120),
-      city: d.city.slice(0, 120),
-      state: d.state.slice(0, 120),
-      country: d.country.slice(0, 100),
-      website_url: websiteUrl ? websiteUrl.slice(0, 500) : null,
-      normalized_domain: normalizedDomain,
-      public_phone: d.public_phone ? d.public_phone.slice(0, 60) : null,
-      normalized_phone: normalizedPhone,
-      public_email: d.public_email ? d.public_email.slice(0, 160) : null,
-      source_provider: 'manual_entry',
-      source_record_id: null,
-      source_url: d.source_url ? d.source_url.slice(0, 500) : null,
-      source_verified_at: nowIso,
+    const leadPayload = buildCanonicalLeadCreatePayload({
+      organisationId,
+      campaignId: d.campaign_id,
+      businessId: business.id,
+      businessName: d.business_name,
+      category: d.category,
+      address: d.address,
+      locality: d.locality,
+      city: d.city,
+      state: d.state,
+      country: d.country,
+      websiteUrl,
+      normalizedDomain,
+      publicPhone: d.public_phone,
+      normalizedPhone,
+      publicEmail: d.public_email,
+      sourceProvider: 'manual_entry',
+      sourceRecordId: null,
+      sourceUrl: d.source_url,
+      sourceVerifiedAt: nowIso,
       latitude: null,
       longitude: null,
-      verification_status: hasContactOrLocationEvidence
+      verificationStatus: websiteUrl
+        ? 'website_unverified'
+        : d.public_phone || d.public_email || d.address
         ? 'source_listed'
         : 'insufficient_evidence',
+      websiteConfidence: websiteUrl ? 40 : 0,
+      websiteDiscoverySource: websiteUrl ? 'manual_entry' : 'none',
+      websiteVerifiedAt: websiteUrl ? nowIso : null,
       status: 'new',
-      pipeline_stage: 'New',
+      pipelineStage: 'New',
       notes: '',
-      owner_id: null,
-      service_interest: '',
-      deal_value: null,
-      lost_reason: '',
-      last_activity_at: nowIso,
-      next_followup_at: null,
+      ownerId: null,
+      serviceInterest: '',
+      dealValue: null,
+      lostReason: '',
+      lastActivityAt: nowIso,
+      nextFollowupAt: null,
     });
+
+    const shapeCheck = validateLeadCreatePayloadShape(leadPayload);
+    if (!shapeCheck.ok) {
+      await db.deleteDoc('businesses', business.id).catch(() => null);
+      return apiError(
+        `Lead payload validation failed: ${shapeCheck.violations.join(', ')}`,
+        400
+      );
+    }
+
+    let lead: Lead;
+    try {
+      lead = await db.createDoc<Lead>('leads', leadPayload);
+    } catch (leadErr) {
+      await db.deleteDoc('businesses', business.id).catch(() => null);
+      if ((leadErr as { status?: number })?.status === 403) {
+        await collectAndLogLeadWrite403Diagnostic({
+          db,
+          err: leadErr,
+          collection: 'leads',
+          persistenceStage: 'manual_leads_create',
+          organisationId,
+          campaignId: d.campaign_id,
+          actorUid: user.id,
+          leadPayload,
+        }).catch(() => null);
+      }
+      throw leadErr;
+    }
 
     await db.createDoc(
       'research_evidence',

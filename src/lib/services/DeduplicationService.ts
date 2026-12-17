@@ -4,6 +4,11 @@ import {
   normalizeDomain,
   normalizePhone,
 } from '@/lib/utils/normalization';
+import {
+  buildCanonicalBusinessCreatePayload,
+  buildCanonicalLeadCreatePayload,
+  validateLeadCreatePayloadShape,
+} from '@/lib/validation/leadPayload';
 import type { DiscoveredBusinessRecord, DuplicateDecision, Lead } from '@/types/domain';
 
 export interface DeduplicationMatchResult {
@@ -131,57 +136,79 @@ export class DeduplicationService {
     const normalizedPhone = normalizePhone(payload.public_phone);
     const nowIso = new Date().toISOString();
 
-    const business = await db.createDoc(
-      'businesses',
-      {
-        organisation_id: organisationId,
-        campaign_id: decision.campaign_id,
-        business_name: (payload.business_name || 'Restored Business').slice(0, 200),
-        category: (payload.category || 'General Business').slice(0, 120),
-        address: (payload.address || '').slice(0, 300),
-        locality: (payload.locality || '').slice(0, 120),
-        city: (payload.city || '').slice(0, 120),
-        state: (payload.state || '').slice(0, 120),
-        country: (payload.country || '').slice(0, 100),
-        website_url: payload.website_url ? payload.website_url.slice(0, 500) : null,
-        normalized_domain: normalizedDomain,
-        public_phone: payload.public_phone ? payload.public_phone.slice(0, 60) : null,
-        normalized_phone: normalizedPhone,
-        public_email: payload.public_email ? payload.public_email.slice(0, 160) : null,
-        source_name: (payload.source_name || 'Duplicate Restore').slice(0, 120),
-        source_url: payload.source_url ? payload.source_url.slice(0, 500) : null,
-        source_identifier: null,
-        evidence_type: (payload.evidence_type || 'restored_duplicate').slice(0, 80),
-      },
-      { hasUpdatedAt: false }
-    );
-
-    const createdLead = await db.createDoc<Lead>('leads', {
-      organisation_id: organisationId,
-      campaign_id: decision.campaign_id,
-      business_id: business.id,
-      business_name: (payload.business_name || 'Restored Business').slice(0, 200),
-      category: (payload.category || 'General Business').slice(0, 120),
-      address: (payload.address || '').slice(0, 300),
-      locality: (payload.locality || '').slice(0, 120),
-      city: (payload.city || '').slice(0, 120),
-      state: (payload.state || '').slice(0, 120),
-      country: (payload.country || '').slice(0, 100),
-      website_url: payload.website_url ? payload.website_url.slice(0, 500) : null,
-      normalized_domain: normalizedDomain,
-      public_phone: payload.public_phone ? payload.public_phone.slice(0, 60) : null,
-      normalized_phone: normalizedPhone,
-      public_email: payload.public_email ? payload.public_email.slice(0, 160) : null,
-      status: 'new',
-      pipeline_stage: 'New',
-      notes: 'Restored by undoing duplicate merge.',
-      owner_id: null,
-      service_interest: '',
-      deal_value: null,
-      lost_reason: '',
-      last_activity_at: nowIso,
-      next_followup_at: null,
+    const businessPayload = buildCanonicalBusinessCreatePayload({
+      organisationId,
+      campaignId: decision.campaign_id,
+      businessName: payload.business_name || 'Restored Business',
+      category: payload.category || 'General Business',
+      address: payload.address,
+      locality: payload.locality,
+      city: payload.city,
+      state: payload.state,
+      country: payload.country,
+      websiteUrl: payload.website_url,
+      normalizedDomain,
+      publicPhone: payload.public_phone,
+      normalizedPhone,
+      publicEmail: payload.public_email,
+      sourceName: payload.source_name || 'Duplicate Restore',
+      sourceUrl: payload.source_url,
+      sourceIdentifier: payload.source_identifier || null,
+      evidenceType: payload.evidence_type || 'restored_duplicate',
     });
+
+    const business = await db.createDoc('businesses', businessPayload, { hasUpdatedAt: false });
+
+    const leadPayload = buildCanonicalLeadCreatePayload({
+      organisationId,
+      campaignId: decision.campaign_id,
+      businessId: business.id,
+      businessName: payload.business_name || 'Restored Business',
+      category: payload.category || 'General Business',
+      address: payload.address,
+      locality: payload.locality,
+      city: payload.city,
+      state: payload.state,
+      country: payload.country,
+      websiteUrl: payload.website_url,
+      normalizedDomain,
+      publicPhone: payload.public_phone,
+      normalizedPhone,
+      publicEmail: payload.public_email,
+      sourceProvider: payload.source_provider || 'duplicate_restore',
+      sourceRecordId: payload.source_identifier || null,
+      sourceUrl: payload.source_url,
+      sourceVerifiedAt: payload.source_verified_at || nowIso,
+      latitude: payload.latitude ?? null,
+      longitude: payload.longitude ?? null,
+      verificationStatus: payload.verification_status || 'source_listed',
+      websiteConfidence: payload.website_confidence ?? null,
+      websiteDiscoverySource: payload.website_discovery_source ?? null,
+      websiteVerifiedAt: payload.website_verified_at ?? null,
+      status: 'new',
+      pipelineStage: 'New',
+      notes: 'Restored by undoing duplicate merge.',
+      ownerId: null,
+      serviceInterest: '',
+      dealValue: null,
+      lostReason: '',
+      lastActivityAt: nowIso,
+      nextFollowupAt: null,
+    });
+
+    const shapeCheck = validateLeadCreatePayloadShape(leadPayload);
+    if (!shapeCheck.ok) {
+      await db.deleteDoc('businesses', business.id).catch(() => null);
+      throw new Error(`Restored lead payload invalid: ${shapeCheck.violations.join(', ')}`);
+    }
+
+    let createdLead: Lead;
+    try {
+      createdLead = await db.createDoc<Lead>('leads', leadPayload);
+    } catch (err) {
+      await db.deleteDoc('businesses', business.id).catch(() => null);
+      throw err;
+    }
 
     if (payload.source_name) {
       await db.createDoc(

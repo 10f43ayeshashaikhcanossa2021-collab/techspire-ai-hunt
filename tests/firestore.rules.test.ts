@@ -318,7 +318,13 @@ test('FirestoreRestClient lead write targets /leads/{leadId} via POST :commit wi
     next_followup_at: null,
   };
 
-  assert.deepEqual(validateLeadCreatePayloadShape(leadPayload), { ok: true, violations: [] });
+  assert.deepEqual(validateLeadCreatePayloadShape(leadPayload), {
+    ok: true,
+    violations: [],
+    missingRequiredKeys: [],
+    unexpectedKeys: [],
+    invalidFields: [],
+  });
 
   const capturedCalls: Array<{
     url: string;
@@ -486,7 +492,13 @@ test('DiscoveryService lead documents:commit payload satisfies every isValidLead
     next_followup_at: null,
   };
 
-  assert.deepEqual(validateLeadCreatePayloadShape(leadPayload), { ok: true, violations: [] });
+  assert.deepEqual(validateLeadCreatePayloadShape(leadPayload), {
+    ok: true,
+    violations: [],
+    missingRequiredKeys: [],
+    unexpectedKeys: [],
+    invalidFields: [],
+  });
 
   const client = new FirestoreRestClient('fake.jwt.token');
   const built = client.buildCreateCommitWrite('leads', leadPayload, { id: leadId });
@@ -672,6 +684,134 @@ test('DiscoveryService lead documents:commit payload satisfies every isValidLead
     ),
     false
   );
+});
+
+test('Central lead builder normalizes all lead sources consistently and 403 diagnostics capture required fields without leaking tokens', async () => {
+  const {
+    buildCanonicalBusinessCreatePayload,
+    buildCanonicalLeadCreatePayload,
+    validateLeadCreatePayloadShape,
+  } = await import('../src/lib/validation/leadPayload');
+  const { collectAndLogLeadWrite403Diagnostic } = await import(
+    '../src/lib/services/LeadPersistenceDiagnostics'
+  );
+  const { FirestoreRestClient, FirestoreRestError } = await import(
+    '../src/lib/firebase/firestoreRest'
+  );
+
+  const bizPayload = buildCanonicalBusinessCreatePayload({
+    organisationId: 'org_uid_1',
+    campaignId: 'camp_1',
+    businessName: '  Bright Dental Clinic  ',
+    category: '  ',
+    websiteUrl: 'http://www.BrightDental.in/?utm_source=osm',
+    publicPhone: '+91 22 4000 1234',
+    sourceName: 'OpenStreetMap (Overpass)',
+    evidenceType: 'osm_directory_listing',
+  });
+  assert.equal(bizPayload.business_name, 'Bright Dental Clinic');
+  assert.equal(bizPayload.category, 'General Business');
+  assert.equal(bizPayload.normalized_domain, 'brightdental.in');
+
+  const leadPayload = buildCanonicalLeadCreatePayload({
+    organisationId: 'org_uid_1',
+    campaignId: 'camp_1',
+    businessId: 'biz_1',
+    businessName: '  Bright Dental Clinic  ',
+    category: 'Dental Clinics',
+    websiteUrl: 'https://www.brightdental.in/?fbclid=999',
+    latitude: 999, // out of bounds -> sanitized to null
+    longitude: Number.NaN, // non-finite -> sanitized to null
+    websiteConfidence: 88,
+    websiteDiscoverySource: 'osm_tag',
+    verificationStatus: 'website_verified',
+  });
+  assert.equal(leadPayload.latitude, null);
+  assert.equal(leadPayload.longitude, null);
+  assert.equal(leadPayload.normalized_domain, 'brightdental.in');
+  assert.equal('created_at' in leadPayload, false);
+  assert.equal('updated_at' in leadPayload, false);
+
+  const check = validateLeadCreatePayloadShape(leadPayload);
+  assert.equal(check.ok, true);
+
+  const jwtPayload = Buffer.from(
+    JSON.stringify({ sub: 'uid_1', email_verified: true })
+  ).toString('base64url');
+  const secretToken = `hdr.${jwtPayload}.SUPER_SECRET_TOKEN_SIG`;
+  const client = new FirestoreRestClient(secretToken);
+
+  const mockDb = {
+    projectId: client.projectId,
+    databaseId: client.databaseId,
+    getAuthDiagnostics: () => client.getAuthDiagnostics(),
+    getDatabaseInfo: () => client.getDatabaseInfo(),
+    async getDoc(coll: string, id: string) {
+      if (coll === 'memberships') {
+        return { id, status: 'active', role: 'owner' };
+      }
+      if (coll === 'campaigns') {
+        return { id, organisation_id: 'org_uid_1' };
+      }
+      return null;
+    },
+  } as unknown as InstanceType<typeof FirestoreRestClient>;
+
+  const logs: string[] = [];
+  const origErr = console.error;
+  console.error = (...args: unknown[]) => {
+    logs.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+  };
+  try {
+    const err = new FirestoreRestError(
+      'Firestore REST error (403): Missing or insufficient permissions.',
+      403,
+      {
+        httpMethod: 'POST',
+        endpointUrl: 'https://firestore.googleapis.com/v1/...:commit',
+        projectId: 'ambient-gift-p07pf',
+        databaseId: 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d',
+        collection: 'leads',
+        documentPath:
+          'projects/ambient-gift-p07pf/databases/ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d/documents/leads/lead_1',
+        hasBearerToken: true,
+        tokenUid: 'uid_1',
+        tokenEmailVerified: true,
+        firestoreStatus: 'PERMISSION_DENIED',
+        firestoreCode: 403,
+        firestoreMessage: 'Missing or insufficient permissions.',
+      },
+      'create'
+    );
+
+    const diag = await collectAndLogLeadWrite403Diagnostic({
+      db: mockDb,
+      err,
+      collection: 'leads',
+      persistenceStage: 'leads_create',
+      organisationId: 'org_uid_1',
+      campaignId: 'camp_1',
+      actorUid: 'uid_1',
+      docId: 'lead_1',
+      leadPayload: { ...leadPayload, extra_unexpected: true },
+    });
+
+    assert.equal(diag.collection, 'leads');
+    assert.equal(diag.docId, 'lead_1');
+    assert.equal(diag.organisationId, 'org_uid_1');
+    assert.equal(diag.campaignId, 'camp_1');
+    assert.equal(diag.authenticatedUid, 'uid_1');
+    assert.equal(diag.tokenVerificationStatus.tokenEmailVerified, true);
+    assert.equal(diag.databaseId, 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d');
+    assert.deepEqual(diag.unexpectedFields, ['extra_unexpected']);
+    assert.equal(diag.membershipLookup.exists, true);
+    assert.equal(diag.membershipLookup.status, 'active');
+    assert.equal(diag.campaignOwnership.matchesOrganisation, true);
+    assert.equal(diag.persistenceStage, 'leads_create');
+    assert.equal(logs.some((l) => l.includes('SUPER_SECRET_TOKEN_SIG')), false);
+  } finally {
+    console.error = origErr;
+  }
 });
 
 
