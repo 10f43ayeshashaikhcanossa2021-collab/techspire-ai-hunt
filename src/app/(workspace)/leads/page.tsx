@@ -183,17 +183,38 @@ export default function SavedLeadsPage() {
                     </TableCell>
                     <TableCell className="text-xs">
                       {lead.website_url ? (
-                        <a
-                          href={lead.website_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-indigo-600 hover:underline block"
-                        >
-                          {lead.normalized_domain || 'Website'}
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
+                        <div className="space-y-0.5">
+                          <a
+                            href={lead.website_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
+                          >
+                            {lead.normalized_domain || 'Website'}
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                          {(lead.verification_status === 'website_verified' ||
+                            lead.verification_status === 'contact_verified' ||
+                            lead.verification_status === 'website_unverified') && (
+                            <div>
+                              <Badge
+                                variant={
+                                  lead.verification_status === 'website_unverified'
+                                    ? 'warning'
+                                    : 'success'
+                                }
+                              >
+                                {lead.verification_status.replace(/_/g, ' ')}
+                              </Badge>
+                            </div>
+                          )}
+                        </div>
                       ) : (
-                        <span className="text-slate-400">Unavailable</span>
+                        <span className="text-slate-400">
+                          {lead.verification_status === 'website_not_found'
+                            ? 'Website not found'
+                            : 'Unavailable'}
+                        </span>
                       )}
                       <span className="block text-slate-500 mt-0.5">
                         {lead.public_phone || 'Unavailable'}

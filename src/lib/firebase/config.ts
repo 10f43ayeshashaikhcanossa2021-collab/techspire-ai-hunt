@@ -19,17 +19,18 @@ function isValidDatabaseId(dbId?: string | null): boolean {
   return trimmed.length > 0;
 }
 
-const resolvedDatabaseId = isValidDatabaseId(
-  process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID
-)
-  ? (process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID as string)
+const envDbId = process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID?.trim();
+const envProjectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim();
+
+const resolvedDatabaseId = isValidDatabaseId(envDbId)
+  ? (envDbId as string)
   : isValidDatabaseId(firebaseAppletConfig.firestoreDatabaseId)
-  ? firebaseAppletConfig.firestoreDatabaseId
+  ? firebaseAppletConfig.firestoreDatabaseId.trim()
   : 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d';
 
 export const firebaseConfig: FirebaseAppConfig = {
   projectId:
-    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || firebaseAppletConfig.projectId || 'ambient-gift-p07pf',
+    envProjectId || firebaseAppletConfig.projectId || 'ambient-gift-p07pf',
   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || firebaseAppletConfig.appId || '',
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || firebaseAppletConfig.apiKey || '',
   authDomain:

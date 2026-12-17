@@ -12,13 +12,14 @@ import type {
   LeadSource,
   SalesPitch,
   WebsiteAudit,
+  WebsiteDiscoveryEvidence,
 } from '@/types/domain';
 
 interface EvidenceUnionDoc extends Partial<LeadSource>, Partial<WebsiteAudit> {
   id: string;
   organisation_id: string;
   lead_id: string;
-  evidence_kind: 'source' | 'website_audit';
+  evidence_kind: 'source' | 'website_audit' | 'website_discovery';
   collected_at?: string;
   audited_at?: string;
 }
@@ -82,16 +83,22 @@ export async function GET(
       .filter((e) => e.evidence_kind === 'website_audit')
       .sort((a, b) => (b.audited_at || '').localeCompare(a.audited_at || '')) as unknown as WebsiteAudit[];
 
+    const websiteDiscoveries = evidenceDocs
+      .filter((e) => e.evidence_kind === 'website_discovery')
+      .sort((a, b) => (b.audited_at || '').localeCompare(a.audited_at || '')) as unknown as WebsiteDiscoveryEvidence[];
+
     return NextResponse.json({
       lead: {
         ...lead,
         campaign: campaign && campaign.organisation_id === organisationId ? campaign : null,
         sources,
         latest_audit: audits[0] || null,
+        latest_website_discovery: websiteDiscoveries[0] || null,
         latest_analysis: analyses[0] || null,
         pitches,
       },
       audits,
+      website_discoveries: websiteDiscoveries,
       analyses,
       pitches,
       followups,

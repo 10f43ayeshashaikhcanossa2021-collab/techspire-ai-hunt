@@ -205,7 +205,7 @@ service cloud.firestore {
 
     function isValidLead(data) {
       return data.keys().hasAll(['id', 'organisation_id', 'campaign_id', 'business_name', 'category', 'status', 'pipeline_stage', 'created_at', 'updated_at'])
-        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'business_id', 'business_name', 'category', 'address', 'locality', 'city', 'state', 'country', 'website_url', 'normalized_domain', 'public_phone', 'normalized_phone', 'public_email', 'source_provider', 'source_record_id', 'source_url', 'source_verified_at', 'latitude', 'longitude', 'verification_status', 'status', 'pipeline_stage', 'notes', 'owner_id', 'service_interest', 'deal_value', 'lost_reason', 'last_activity_at', 'next_followup_at', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['id', 'organisation_id', 'campaign_id', 'business_id', 'business_name', 'category', 'address', 'locality', 'city', 'state', 'country', 'website_url', 'normalized_domain', 'public_phone', 'normalized_phone', 'public_email', 'source_provider', 'source_record_id', 'source_url', 'source_verified_at', 'latitude', 'longitude', 'verification_status', 'website_confidence', 'website_discovery_source', 'website_verified_at', 'status', 'pipeline_stage', 'notes', 'owner_id', 'service_interest', 'deal_value', 'lost_reason', 'last_activity_at', 'next_followup_at', 'created_at', 'updated_at'])
         && isValidId(data.id)
         && isValidId(data.organisation_id)
         && isValidId(data.campaign_id)
@@ -228,7 +228,10 @@ service cloud.firestore {
         && optStr(data.get('source_verified_at', null), 64)
         && optNum(data.get('latitude', null), -90, 90)
         && optNum(data.get('longitude', null), -180, 180)
-        && (data.get('verification_status', null) == null || data.verification_status in ['source_listed', 'website_verified', 'contact_verified', 'insufficient_evidence'])
+        && (data.get('verification_status', null) == null || data.verification_status in ['source_listed', 'website_verified', 'website_unverified', 'website_not_found', 'contact_verified', 'insufficient_evidence'])
+        && optNum(data.get('website_confidence', null), 0, 100)
+        && optStr(data.get('website_discovery_source', null), 80)
+        && optStr(data.get('website_verified_at', null), 64)
         && data.status in ['new', 'reviewed', 'skipped']
         && data.pipeline_stage in ['New', 'Researched', 'Qualified', 'Pitch Ready', 'Contacted Manually', 'Responded', 'Interested', 'Not Interested', 'Meeting Scheduled', 'Proposal Shared', 'Won', 'Lost']
         && optStr(data.get('notes', null), 5000)
@@ -274,7 +277,7 @@ service cloud.firestore {
         && isValidId(data.organisation_id)
         && isValidId(data.lead_id)
         && isOptionalString(data, 'business_id', 128)
-        && data.evidence_kind in ['source', 'website_audit']
+        && data.evidence_kind in ['source', 'website_audit', 'website_discovery']
         && isOptionalString(data, 'source_name', 120)
         && isOptionalString(data, 'source_url', 500)
         && isOptionalString(data, 'source_identifier', 200)
@@ -716,6 +719,7 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'pipeline_stage', 'notes', 'service_interest', 'deal_value', 'lost_reason', 'next_followup_at', 'owner_id', 'last_activity_at', 'updated_at'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['public_phone', 'normalized_phone', 'public_email', 'verification_status', 'pipeline_stage', 'status', 'last_activity_at', 'updated_at'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['website_url', 'normalized_domain', 'verification_status', 'website_confidence', 'website_discovery_source', 'website_verified_at', 'public_phone', 'normalized_phone', 'public_email', 'last_activity_at', 'updated_at'])
         );
       allow delete: if isVerifiedUser() && isValidId(leadId) && isOrgMember(existing().organisation_id);
     }

@@ -8,6 +8,11 @@ import { parseAndValidateCsv, type CsvRowError } from '@/lib/providers/CsvImport
 import { DeduplicationService } from '@/lib/services/DeduplicationService';
 import { JobRunnerService } from '@/lib/services/JobRunnerService';
 import {
+  WebsiteDiscoveryService,
+  normalizeBrandKey,
+  type WebsiteDiscoveryOutcome,
+} from '@/lib/services/WebsiteDiscoveryService';
+import {
   normalizeDomain,
   normalizePhone,
 } from '@/lib/utils/normalization';
@@ -16,6 +21,7 @@ import type {
   DiscoveredBusinessRecord,
   DiscoveryJob,
   Lead,
+  LeadVerificationStatus,
 } from '@/types/domain';
 
 export interface DiscoveryRunSummary {
@@ -29,6 +35,7 @@ export interface DiscoveryRunSummary {
   savedCount: number;
   duplicateCount: number;
   phoneNoticeCount: number;
+  websitesVerifiedCount?: number;
   savedLeadIds: string[];
   sourceReferences?: Array<{
     leadId: string;
@@ -98,6 +105,9 @@ const LEAD_ALLOWED_CREATE_KEYS = new Set([
   'latitude',
   'longitude',
   'verification_status',
+  'website_confidence',
+  'website_discovery_source',
+  'website_verified_at',
   'status',
   'pipeline_stage',
   'notes',
@@ -157,6 +167,8 @@ export function validateLeadCreatePayloadShape(payload: Record<string, unknown>)
     ['source_record_id', 200],
     ['source_url', 500],
     ['source_verified_at', 64],
+    ['website_discovery_source', 80],
+    ['website_verified_at', 64],
     ['notes', 5000],
     ['owner_id', 128],
     ['service_interest', 200],
@@ -183,14 +195,20 @@ export function validateLeadCreatePayloadShape(payload: Record<string, unknown>)
   };
   checkNum('latitude', -90, 90);
   checkNum('longitude', -180, 180);
+  checkNum('website_confidence', 0, 100);
   checkNum('deal_value', 0, 1_000_000_000);
 
   if (
     payload.verification_status !== undefined &&
     payload.verification_status !== null &&
-    !['source_listed', 'website_verified', 'contact_verified', 'insufficient_evidence'].includes(
-      String(payload.verification_status)
-    )
+    ![
+      'source_listed',
+      'website_verified',
+      'website_unverified',
+      'website_not_found',
+      'contact_verified',
+      'insufficient_evidence',
+    ].includes(String(payload.verification_status))
   ) {
     violations.push('invalid_enum:verification_status');
   }
@@ -236,12 +254,15 @@ function summarizePayloadShapeSafe(
 
 export class DiscoveryService {
   private readonly overpassProvider: DiscoveryProvider;
+  private readonly websiteDiscoveryService: WebsiteDiscoveryService;
 
   constructor(
     private readonly db: FirestoreRestClient,
-    overpassProvider?: DiscoveryProvider
+    overpassProvider?: DiscoveryProvider,
+    websiteDiscoveryService?: WebsiteDiscoveryService
   ) {
     this.overpassProvider = overpassProvider || new OverpassProvider();
+    this.websiteDiscoveryService = websiteDiscoveryService || new WebsiteDiscoveryService(db);
   }
 
   private async getCampaign(
@@ -296,6 +317,7 @@ export class DiscoveryService {
     savedCount: number;
     duplicateCount: number;
     phoneNoticeCount: number;
+    websitesVerifiedCount: number;
     rejectedCount: number;
     rejectedReasons: Record<string, number>;
     savedLeadIds: string[];
@@ -319,6 +341,7 @@ export class DiscoveryService {
     }));
 
     const sourceMap = new Map<string, string>();
+    const siblingBrandWebsites = new Map<string, string>();
     for (const l of existingLeadsData) {
       if (l.source_record_id) {
         sourceMap.set(`${l.source_provider || 'overpass'}::${l.source_record_id}`, l.id);
@@ -326,6 +349,23 @@ export class DiscoveryService {
           sourceMap.set(`OpenStreetMap (Overpass)::${l.source_record_id}`, l.id);
         } else if (l.source_provider === 'csv_import') {
           sourceMap.set(`CSV Upload::${l.source_record_id}`, l.id);
+        }
+      }
+      if (
+        l.website_url &&
+        (l.verification_status === 'website_verified' || l.verification_status === 'contact_verified')
+      ) {
+        const bKey = normalizeBrandKey(l.business_name);
+        if (bKey && !siblingBrandWebsites.has(bKey)) {
+          siblingBrandWebsites.set(bKey, l.website_url);
+        }
+      }
+    }
+    for (const rec of records) {
+      if (rec.website_url) {
+        const bKey = normalizeBrandKey(rec.business_name);
+        if (bKey && !siblingBrandWebsites.has(bKey)) {
+          siblingBrandWebsites.set(bKey, rec.website_url);
         }
       }
     }
@@ -338,12 +378,14 @@ export class DiscoveryService {
     let savedCount = 0;
     let duplicateCount = 0;
     let phoneNoticeCount = 0;
+    let websitesVerifiedCount = 0;
     let rejectedCount = 0;
     const rejectedReasons: Record<string, number> = {};
     let failedCount = 0;
     let lastSaveError: Error | null = null;
     const savedLeadIds: string[] = [];
     const sourceReferences: NonNullable<DiscoveryRunSummary['sourceReferences']> = [];
+    const discoveryBudgetDeadline = Date.now() + 18_000;
 
     for (const candidate of records) {
       if (await jobs.isJobCancelledOrCampaignPaused(organisationId, jobId, campaign.id)) {
@@ -394,10 +436,9 @@ export class DiscoveryService {
         continue;
       }
 
-      const rawNormalizedDomain = normalizeDomain(candidate.website_url);
-      const rawNormalizedPhone = normalizePhone(candidate.public_phone);
-      const normalizedDomain = rawNormalizedDomain ? rawNormalizedDomain.slice(0, 255) : null;
-      const normalizedPhone = rawNormalizedPhone ? rawNormalizedPhone.slice(0, 60) : null;
+      const normalizedDomainRaw = normalizeDomain(candidate.website_url);
+      const normalizedPhoneRaw = normalizePhone(candidate.public_phone);
+      const normalizedPhone = normalizedPhoneRaw ? normalizedPhoneRaw.slice(0, 60) : null;
       const isPhoneNotice = evalResult.action === 'create_with_phone_notice';
       if (isPhoneNotice) phoneNoticeCount++;
 
@@ -425,7 +466,71 @@ export class DiscoveryService {
         candidate.longitude <= 180
           ? candidate.longitude
           : null;
-      const verificationStatus = candidate.verification_status || 'source_listed';
+
+      // Multi-stage website discovery & verification (never blocks lead creation on failure)
+      let websiteOutcome: WebsiteDiscoveryOutcome | null = null;
+      const withinBudget = Date.now() < discoveryBudgetDeadline || Boolean(candidate.website_url);
+      if (withinBudget) {
+        try {
+          websiteOutcome = await this.websiteDiscoveryService.discoverAndVerifyWebsite(
+            {
+              business_name: candidate.business_name,
+              category: candidate.category,
+              address: candidate.address,
+              locality: candidate.locality,
+              city: candidate.city || campaign.location,
+              state: candidate.state,
+              country: candidate.country || campaign.country,
+              public_phone: candidate.public_phone,
+              public_email: candidate.public_email,
+              existingWebsiteUrl: candidate.website_url,
+              existingDiscoverySource: candidate.website_discovery_source || (candidate.website_url ? 'osm_tag' : null),
+              raw_tags: candidate.raw_tags,
+            },
+            { siblingBrandWebsites, deepSearch: false }
+          );
+          if (websiteOutcome.verificationStatus === 'website_verified') {
+            websitesVerifiedCount++;
+            const bKey = normalizeBrandKey(candidate.business_name);
+            if (bKey && websiteOutcome.websiteUrl) {
+              siblingBrandWebsites.set(bKey, websiteOutcome.websiteUrl);
+            }
+          }
+        } catch (wdErr) {
+          console.warn('[DiscoveryService] Non-fatal website discovery error:', {
+            businessName: candidate.business_name,
+            message: wdErr instanceof Error ? wdErr.message : String(wdErr),
+          });
+        }
+      }
+
+      const resolvedWebsiteUrl = websiteOutcome
+        ? websiteOutcome.websiteUrl
+        : candidate.website_url
+        ? candidate.website_url.slice(0, 500)
+        : null;
+      const resolvedDomainRaw = resolvedWebsiteUrl
+        ? normalizeDomain(resolvedWebsiteUrl)
+        : null;
+      const resolvedDomain = resolvedDomainRaw ? resolvedDomainRaw.slice(0, 255) : null;
+      const verificationStatus: LeadVerificationStatus = websiteOutcome
+        ? websiteOutcome.verificationStatus
+        : resolvedWebsiteUrl
+        ? 'website_unverified'
+        : 'website_not_found';
+      const websiteConfidence = websiteOutcome
+        ? websiteOutcome.confidenceScore
+        : resolvedWebsiteUrl
+        ? 40
+        : 0;
+      const websiteDiscoverySource = websiteOutcome
+        ? websiteOutcome.discoverySource
+        : resolvedWebsiteUrl
+        ? (candidate.website_discovery_source || 'osm_tag')
+        : 'none';
+      const websiteVerifiedAt = websiteOutcome ? websiteOutcome.verifiedAt : nowIso;
+
+      const normalizedDomain = resolvedDomain || normalizedDomainRaw?.slice(0, 255) || null;
 
       let createdBusinessId: string | null = null;
       let createdLeadId: string | null = null;
@@ -445,7 +550,7 @@ export class DiscoveryService {
             city: (candidate.city || '').slice(0, 120),
             state: (candidate.state || '').slice(0, 120),
             country: (candidate.country || campaign.country || '').slice(0, 100),
-            website_url: candidate.website_url ? candidate.website_url.slice(0, 500) : null,
+            website_url: resolvedWebsiteUrl ? resolvedWebsiteUrl.slice(0, 500) : null,
             normalized_domain: normalizedDomain,
             public_phone: candidate.public_phone ? candidate.public_phone.slice(0, 60) : null,
             normalized_phone: normalizedPhone,
@@ -471,7 +576,7 @@ export class DiscoveryService {
           city: (candidate.city || '').slice(0, 120),
           state: (candidate.state || '').slice(0, 120),
           country: (candidate.country || campaign.country || '').slice(0, 100),
-          website_url: candidate.website_url ? candidate.website_url.slice(0, 500) : null,
+          website_url: resolvedWebsiteUrl ? resolvedWebsiteUrl.slice(0, 500) : null,
           normalized_domain: normalizedDomain,
           public_phone: candidate.public_phone ? candidate.public_phone.slice(0, 60) : null,
           normalized_phone: normalizedPhone,
@@ -483,6 +588,9 @@ export class DiscoveryService {
           latitude,
           longitude,
           verification_status: verificationStatus,
+          website_confidence: websiteConfidence,
+          website_discovery_source: websiteDiscoverySource.slice(0, 80),
+          website_verified_at: websiteVerifiedAt.slice(0, 64),
           status: 'new',
           pipeline_stage: 'New',
           notes: isPhoneNotice
@@ -524,6 +632,41 @@ export class DiscoveryService {
           { hasUpdatedAt: false }
         );
 
+        if (websiteOutcome) {
+          await this.db
+            .createDoc(
+              'research_evidence',
+              {
+                organisation_id: organisationId,
+                lead_id: insertedLead.id,
+                business_id: business.id,
+                evidence_kind: 'website_discovery',
+                source_name: websiteOutcome.discoverySource.slice(0, 120),
+                source_url: websiteOutcome.finalUrl || websiteOutcome.websiteUrl,
+                source_identifier: sourceRecordId,
+                evidence_type: 'website_verification',
+                site_status: websiteOutcome.verificationStatus,
+                audited_at: websiteOutcome.verifiedAt,
+                extracted_content: {
+                  confidence_score: websiteOutcome.confidenceScore,
+                  discovery_source: websiteOutcome.discoverySource,
+                  candidate_url: websiteOutcome.websiteUrl,
+                  final_url: websiteOutcome.finalUrl,
+                  normalized_domain: websiteOutcome.normalizedDomain,
+                  http_status: websiteOutcome.httpStatus,
+                  dns_resolved: websiteOutcome.dnsResolved,
+                  site_title: websiteOutcome.siteTitle,
+                  meta_description: websiteOutcome.metaDescription,
+                  matched_signals: websiteOutcome.matchedSignals,
+                  rejected_candidates: websiteOutcome.rejectedCandidates.slice(0, 10),
+                },
+                findings: [],
+              },
+              { hasUpdatedAt: false }
+            )
+            .catch(() => null);
+        }
+
         existingLeads.push({
           id: insertedLead.id,
           business_name: insertedLead.business_name,
@@ -551,7 +694,7 @@ export class DiscoveryService {
           sourceMap.set(`${sourceProvider}::${sourceRecordId}`, insertedLead.id);
         }
       } catch (err) {
-        if (!createdLeadId && createdBusinessId) {
+        if (!createdLeadId && createdBusinessId && typeof this.db.deleteDoc === 'function') {
           await this.db.deleteDoc('businesses', createdBusinessId).catch(() => null);
         }
         const errorObj = err instanceof Error ? err : new Error('Failed to persist lead record.');
@@ -632,6 +775,7 @@ export class DiscoveryService {
       savedCount,
       duplicateCount,
       phoneNoticeCount,
+      websitesVerifiedCount,
       rejectedCount,
       rejectedReasons,
       savedLeadIds,
@@ -761,6 +905,7 @@ export class DiscoveryService {
         savedCount: persisted.savedCount,
         duplicateCount: persisted.duplicateCount,
         phoneNoticeCount: persisted.phoneNoticeCount,
+        websitesVerifiedCount: persisted.websitesVerifiedCount,
         savedLeadIds: persisted.savedLeadIds,
         sourceReferences: persisted.sourceReferences,
         message,
@@ -781,8 +926,31 @@ export class DiscoveryService {
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Discovery run failed.';
+      const errMeta = err as {
+        status?: number;
+        firestoreOperation?: string;
+        firestoreCollection?: string;
+        firestoreDocPath?: string;
+        firestoreDatabaseId?: string;
+      };
+      console.error('[DiscoveryService] runOverpassDiscovery failed:', {
+        campaignId: campaign.id,
+        organisationId: params.organisationId,
+        jobId: job.id,
+        status: errMeta?.status || 500,
+        firestoreOperation: errMeta?.firestoreOperation || null,
+        firestoreCollection: errMeta?.firestoreCollection || null,
+        firestoreDocPath: errMeta?.firestoreDocPath || null,
+        firestoreDatabaseId: errMeta?.firestoreDatabaseId || null,
+        message: msg,
+      });
       if (!params.existingJobId && !msg.includes('cancelled')) {
-        await jobRunner.markFailed(params.organisationId, job.id, msg);
+        await jobRunner.markFailed(params.organisationId, job.id, msg).catch((markErr) => {
+          console.error('[DiscoveryService] Failed to mark research job as failed:', {
+            jobId: job.id,
+            message: markErr instanceof Error ? markErr.message : String(markErr),
+          });
+        });
       }
       throw err;
     }
@@ -856,6 +1024,7 @@ export class DiscoveryService {
         savedCount: persisted.savedCount,
         duplicateCount: persisted.duplicateCount,
         phoneNoticeCount: persisted.phoneNoticeCount,
+        websitesVerifiedCount: persisted.websitesVerifiedCount,
         savedLeadIds: persisted.savedLeadIds,
         sourceReferences: persisted.sourceReferences,
         invalidCsvRows: parsedCsv.invalidRows,

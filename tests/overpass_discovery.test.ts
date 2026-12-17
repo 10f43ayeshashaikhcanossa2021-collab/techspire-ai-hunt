@@ -8,7 +8,10 @@ import {
   validateRealBusinessRecord,
 } from '../src/lib/providers/OverpassProvider';
 import { DiscoveryService } from '../src/lib/services/DiscoveryService';
-import type { FirestoreRestClient } from '../src/lib/firebase/firestoreRest';
+import {
+  FirestoreRestClient,
+  type FirestoreRestError,
+} from '../src/lib/firebase/firestoreRest';
 import type { DiscoveryProvider } from '../src/lib/providers/DiscoveryProvider';
 
 test('resolveOsmTagFilters maps singular, plural, compound, and synonyms accurately', () => {
@@ -209,7 +212,11 @@ test('Real Overpass Mumbai Dental Clinics discovery persists provenance fields, 
     );
     assert.ok(typeof lead.source_url === 'string' && lead.source_url.startsWith('https://www.openstreetmap.org/'));
     assert.ok(typeof lead.source_verified_at === 'string');
-    assert.equal(lead.verification_status, 'source_listed');
+    assert.ok(
+      ['source_listed', 'website_verified', 'website_unverified', 'website_not_found'].includes(
+        String(lead.verification_status)
+      )
+    );
     assert.ok(typeof lead.latitude === 'number' && typeof lead.longitude === 'number');
     // Never invent website/email containing placeholder domains
     if (lead.website_url) {
@@ -320,5 +327,190 @@ test('Real Overpass Mumbai Dental Clinics discovery persists provenance fields, 
   } finally {
     if (prevUrl === undefined) delete process.env.OVERPASS_API_URL;
     else process.env.OVERPASS_API_URL = prevUrl;
+  }
+});
+
+test('FirestoreRestClient logs safe diagnostics on 403 without leaking tokens and DiscoveryService preserves primary 403', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalConsoleError = console.error;
+  const capturedRequests: Array<{ url: string; method: string; authHeader: string | null }> = [];
+  const capturedErrors: string[] = [];
+  const secretToken = 'secret-firebase-id-token-do-not-leak';
+
+  console.error = (...args: unknown[]) => {
+    capturedErrors.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const headers = new Headers(init?.headers);
+    capturedRequests.push({
+      url,
+      method: (init?.method || 'GET').toUpperCase(),
+      authHeader: headers.get('Authorization'),
+    });
+
+    if (url.includes(':commit')) {
+      return new Response(
+        JSON.stringify({
+          error: { code: 403, message: 'Missing or insufficient permissions.', status: 'PERMISSION_DENIED' },
+        }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        name: 'projects/ambient-gift-p07pf/databases/ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d/documents/campaigns/camp-1',
+        fields: {
+          id: { stringValue: 'camp-1' },
+          organisation_id: { stringValue: 'org_test_1' },
+          name: { stringValue: 'Mumbai Dental' },
+          location: { stringValue: 'Mumbai, Maharashtra, India' },
+          category: { stringValue: 'Dental Clinics' },
+          services: { arrayValue: { values: [{ stringValue: 'SEO' }] } },
+          max_records: { integerValue: '10' },
+          status: { stringValue: 'active' },
+          created_by: { stringValue: 'uid_test_1' },
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const client = new FirestoreRestClient(secretToken);
+    const info = client.getDatabaseInfo();
+    assert.equal(info.projectId, 'ambient-gift-p07pf');
+    assert.equal(info.databaseId, 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d');
+
+    await assert.rejects(
+      () =>
+        client.createDoc('leads', {
+          organisation_id: 'org_test_1',
+          campaign_id: 'camp-1',
+          business_name: 'Dental Care',
+          category: 'Dental Clinics',
+          status: 'new',
+          pipeline_stage: 'New',
+        }),
+      (err: FirestoreRestError) => {
+        assert.equal(err.status, 403);
+        assert.equal(err.firestoreOperation, 'create');
+        assert.equal(err.firestoreCollection, 'leads');
+        assert.equal(err.firestoreMethod, 'POST');
+        assert.equal(err.firestoreDatabaseId, 'ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d');
+        assert.match(err.firestoreDocPath || '', /databases\/ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d\/documents\/leads\//);
+        assert.match(err.message, /\[create leads\/.+ on db=ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d\]/);
+        assert.equal(err.message.includes(secretToken), false);
+        return true;
+      }
+    );
+
+    assert.equal(capturedRequests[0]?.method, 'POST');
+    assert.equal(capturedRequests[0]?.authHeader, `Bearer ${secretToken}`);
+    assert.ok(capturedErrors.some((line) => line.includes('[FirestoreRestClient] Request failed:')));
+    assert.equal(capturedErrors.some((line) => line.includes(secretToken)), false);
+
+    // Ensure DiscoveryService preserves primary 403 on leads even if markFailed also fails
+    const maskedErrDb = {
+      async getDoc(coll: string, id: string) {
+        if (coll === 'campaigns') {
+          return {
+            id,
+            organisation_id: 'org_test_1',
+            name: 'Mumbai Dental',
+            location: 'Mumbai, Maharashtra, India',
+            category: 'Dental Clinics',
+            services: ['SEO'],
+            max_records: 10,
+            status: 'active',
+            created_by: 'uid_test_1',
+          };
+        }
+        return {
+          id,
+          organisation_id: 'org_test_1',
+          campaign_id: 'camp-1',
+          status: 'running',
+          attempt_count: 1,
+          max_attempts: 3,
+          cancel_requested: false,
+        };
+      },
+      async listByOrg() {
+        return [];
+      },
+      async createDoc(coll: string, data: Record<string, unknown>) {
+        if (coll === 'leads') {
+          const e = new Error(
+            'Firestore REST error (403) [create leads/lead-1 on db=ai-studio-73acd9bf-2eba-4034-8790-49c24d7f555d]: Missing or insufficient permissions.'
+          ) as FirestoreRestError;
+          e.status = 403;
+          e.firestoreOperation = 'create';
+          e.firestoreCollection = 'leads';
+          throw e;
+        }
+        return { id: `${coll}-1`, ...data };
+      },
+      async patchDoc(coll: string, id: string, updates: Record<string, unknown>) {
+        if (updates.last_error) {
+          const e = new Error('Secondary markFailed 403') as FirestoreRestError;
+          e.status = 403;
+          throw e;
+        }
+        return { id, ...updates };
+      },
+      async deleteDoc() {
+        return;
+      },
+    } as unknown as FirestoreRestClient;
+
+    const svc = new DiscoveryService(maskedErrDb, {
+      id: 'overpass',
+      displayName: 'OpenStreetMap / Overpass API',
+      async discover() {
+        return {
+          providerName: 'OpenStreetMap / Overpass API',
+          metadata: { queryDurationMs: 10 },
+          records: [
+            {
+              business_name: 'Smile Studio',
+              category: 'Dental Clinics',
+              address: 'Mumbai',
+              locality: 'Andheri',
+              city: 'Mumbai',
+              state: 'Maharashtra',
+              country: 'India',
+              website_url: `https://${'a'.repeat(240)}.example-clinic.org`,
+              public_phone: '+91 22 2620 1234',
+              public_email: null,
+              source_name: 'OpenStreetMap (Overpass)',
+              source_provider: 'overpass',
+              source_url: 'https://www.openstreetmap.org/node/1',
+              source_identifier: 'node/1',
+              source_verified_at: '2026-12-17T06:00:00.000Z',
+              latitude: 19.12,
+              longitude: 72.83,
+              verification_status: 'source_listed',
+              evidence_type: 'osm_directory_listing',
+            },
+          ],
+        };
+      },
+    });
+
+    await assert.rejects(
+      () =>
+        svc.runOverpassDiscovery({
+          organisationId: 'org_test_1',
+          campaignId: 'camp-1',
+          actorId: 'uid_test_1',
+        }),
+      (err: FirestoreRestError) => err.status === 403 && err.firestoreCollection === 'leads'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.error = originalConsoleError;
   }
 });

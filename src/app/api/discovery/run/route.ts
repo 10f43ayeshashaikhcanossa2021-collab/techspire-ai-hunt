@@ -11,6 +11,19 @@ export async function POST(request: Request) {
   if (!bodyRes.ok) return bodyRes.response;
 
   try {
+    const dbInfo =
+      typeof authRes.auth.db.getDatabaseInfo === 'function'
+        ? authRes.auth.db.getDatabaseInfo()
+        : null;
+    console.info('[POST /api/discovery/run] Starting discovery:', {
+      uid: authRes.auth.user.id,
+      emailVerified: authRes.auth.user.emailVerified,
+      organisationId: authRes.auth.organisationId,
+      campaignId: bodyRes.data.campaign_id,
+      projectId: dbInfo?.projectId || null,
+      databaseId: dbInfo?.databaseId || null,
+    });
+
     const service = new DiscoveryService(authRes.auth.db);
     const summary = await service.runOverpassDiscovery({
       organisationId: authRes.auth.organisationId,

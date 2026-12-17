@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import type { FirestoreRestClient } from '@/lib/firebase/firestoreRest';
+import { WebsiteDiscoveryService } from '@/lib/services/WebsiteDiscoveryService';
 import { normalizeDomain, validatePublicHttpUrl } from '@/lib/utils/normalization';
 import {
   DEFAULT_CRAWLER_USER_AGENT,
@@ -149,9 +150,24 @@ export class WebsiteResearchService {
     leadId: string;
     actorId: string;
   }): Promise<WebsiteAudit> {
-    const lead = await this.db.getDoc<Lead>('leads', params.leadId);
+    let lead = await this.db.getDoc<Lead>('leads', params.leadId);
     if (!lead || lead.organisation_id !== params.organisationId) {
       throw new Error('Lead not found in your organisation.');
+    }
+
+    // Attempt multi-stage website discovery automatically before concluding no website exists
+    if (!lead.website_url || lead.verification_status === 'website_not_found') {
+      try {
+        const discoverySvc = new WebsiteDiscoveryService(this.db);
+        const discovered = await discoverySvc.discoverAndVerifyForLead({
+          organisationId: params.organisationId,
+          leadId: lead.id,
+          actorId: params.actorId,
+        });
+        lead = discovered.lead;
+      } catch {
+        // Non-fatal fallback: continue recording no_website audit below
+      }
     }
 
     const pagesChecked: WebsitePageCheck[] = [];
@@ -470,14 +486,28 @@ export class WebsiteResearchService {
       (params.extractedContent.phones_found.length > 0 ||
         params.extractedContent.emails_found.length > 0 ||
         params.extractedContent.has_contact_form);
-    leadUpdates.verification_status =
-      hasVerifiedContact
-        ? 'contact_verified'
-        : params.siteStatus === 'reachable'
-        ? 'website_verified'
-        : params.lead.public_phone || params.lead.public_email
-        ? params.lead.verification_status || 'source_listed'
-        : 'insufficient_evidence';
+    const keepExistingVerified =
+      params.lead.website_url &&
+      (params.lead.verification_status === 'website_verified' ||
+        params.lead.verification_status === 'contact_verified');
+
+    if (!params.lead.website_url) {
+      leadUpdates.verification_status = 'website_not_found';
+    } else if (hasVerifiedContact) {
+      leadUpdates.verification_status = 'contact_verified';
+    } else if (params.siteStatus === 'reachable') {
+      leadUpdates.verification_status =
+        keepExistingVerified || params.lead.verification_status === 'website_verified'
+          ? 'website_verified'
+          : params.lead.verification_status === 'website_unverified'
+          ? 'website_unverified'
+          : 'website_verified';
+    } else if (keepExistingVerified) {
+      leadUpdates.verification_status = params.lead.verification_status;
+    } else {
+      leadUpdates.verification_status =
+        params.lead.verification_status || 'website_unverified';
+    }
     if (!params.lead.public_phone && params.extractedContent.phones_found[0]) {
       leadUpdates.public_phone = params.extractedContent.phones_found[0].slice(0, 60);
       leadUpdates.normalized_phone = cleanExtractedPhone(

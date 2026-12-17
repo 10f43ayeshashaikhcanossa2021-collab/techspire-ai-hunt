@@ -93,8 +93,37 @@ export interface Campaign {
 export type LeadVerificationStatus =
   | 'source_listed'
   | 'website_verified'
+  | 'website_unverified'
+  | 'website_not_found'
   | 'contact_verified'
   | 'insufficient_evidence';
+
+export interface WebsiteDiscoveryEvidence {
+  id: string;
+  organisation_id: string;
+  lead_id: string;
+  evidence_kind: 'website_discovery';
+  source_name?: string;
+  source_url?: string | null;
+  source_identifier?: string | null;
+  evidence_type?: string;
+  site_status: LeadVerificationStatus | string;
+  audited_at: string;
+  extracted_content: {
+    confidence_score: number;
+    discovery_source: string;
+    candidate_url: string | null;
+    final_url: string | null;
+    normalized_domain: string | null;
+    http_status: number | null;
+    dns_resolved: boolean;
+    site_title: string;
+    meta_description: string;
+    matched_signals: string[];
+    rejected_candidates?: Array<{ url: string; reason: string }>;
+  };
+  findings: WebsiteFinding[];
+}
 
 export interface Lead {
   id: string;
@@ -119,6 +148,9 @@ export interface Lead {
   latitude?: number | null;
   longitude?: number | null;
   verification_status?: LeadVerificationStatus;
+  website_confidence?: number | null;
+  website_discovery_source?: string | null;
+  website_verified_at?: string | null;
   status: LeadStatus;
   pipeline_stage: PipelineStage;
   notes: string;
@@ -132,6 +164,7 @@ export interface Lead {
   updated_at: string;
   latest_analysis?: AiAnalysis | null;
   latest_audit?: WebsiteAudit | null;
+  latest_website_discovery?: WebsiteDiscoveryEvidence | null;
   sources?: LeadSource[];
   pitches?: SalesPitch[];
   campaign?: Pick<Campaign, 'id' | 'name' | 'location' | 'category' | 'services'> | null;
@@ -416,6 +449,9 @@ export interface DiscoveredBusinessRecord {
   latitude?: number | null;
   longitude?: number | null;
   verification_status?: LeadVerificationStatus;
+  website_confidence?: number | null;
+  website_discovery_source?: string | null;
+  website_verified_at?: string | null;
   evidence_type: string;
   raw_tags?: Record<string, string>;
 }

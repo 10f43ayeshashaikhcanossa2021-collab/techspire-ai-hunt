@@ -3,7 +3,12 @@ import type {
   DiscoveryProviderResult,
   DiscoverySearchQuery,
 } from '@/lib/providers/DiscoveryProvider';
-import { normalizeDomain, normalizePhone, normalizeWebsiteUrl } from '@/lib/utils/normalization';
+import {
+  classifyNonOfficialWebsite,
+  normalizeDomain,
+  normalizePhone,
+  normalizeWebsiteUrl,
+} from '@/lib/utils/normalization';
 import type { DiscoveredBusinessRecord } from '@/types/domain';
 
 interface NominatimPlace {
@@ -369,14 +374,99 @@ function formatOsmAddress(tags: Record<string, string>): string {
   return parts.join(', ');
 }
 
-function sanitizeSourceWebsite(rawUrl?: string | null): string | null {
-  const normalized = normalizeWebsiteUrl(rawUrl);
+const OSM_WEBSITE_PRIORITY_KEYS = [
+  'website',
+  'contact:website',
+  'official_website',
+  'website:official',
+  'brand:website',
+  'operator:website',
+  'heritage:website',
+  'website:en',
+  'contact:url',
+  'url',
+];
+
+export function sanitizeSourceWebsite(rawUrl?: string | null): string | null {
+  const normalized = normalizeWebsiteUrl(rawUrl, {
+    upgradeToHttps: true,
+    rejectNonOfficial: true,
+  });
   if (!normalized) return null;
   const domain = normalizeDomain(normalized);
   if (!domain || PLACEHOLDER_DOMAINS.has(domain) || domain.endsWith('.example')) {
     return null;
   }
   return normalized;
+}
+
+export function extractWebsiteFromOsmTags(tags: Record<string, string>): {
+  websiteUrl: string | null;
+  extractedFromTag: string | null;
+  rejectedUrls: Array<{ tag: string; url: string; reason: string }>;
+} {
+  const candidateKeys: string[] = [];
+  for (const key of OSM_WEBSITE_PRIORITY_KEYS) {
+    if (tags[key]) candidateKeys.push(key);
+  }
+  for (const key of Object.keys(tags)) {
+    const lower = key.toLowerCase();
+    if (
+      !candidateKeys.includes(key) &&
+      (/(?:^|:)website(?::|$)/i.test(lower) || lower === 'homepage' || lower === 'contact:homepage')
+    ) {
+      candidateKeys.push(key);
+    }
+  }
+
+  const rejectedUrls: Array<{ tag: string; url: string; reason: string }> = [];
+
+  for (const key of candidateKeys) {
+    const rawValue = (tags[key] || '').trim();
+    if (!rawValue) continue;
+
+    // OSM tags occasionally contain multiple semicolon-separated URLs
+    const parts = rawValue
+      .split(/[;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const part of parts) {
+      const normalized = normalizeWebsiteUrl(part, { upgradeToHttps: true });
+      if (!normalized) {
+        rejectedUrls.push({ tag: key, url: part, reason: 'Invalid URL format.' });
+        continue;
+      }
+
+      const domain = normalizeDomain(normalized);
+      if (!domain || PLACEHOLDER_DOMAINS.has(domain) || domain.endsWith('.example')) {
+        rejectedUrls.push({ tag: key, url: normalized, reason: 'Placeholder domain.' });
+        continue;
+      }
+
+      const classification = classifyNonOfficialWebsite(normalized);
+      if (classification.excluded) {
+        rejectedUrls.push({
+          tag: key,
+          url: normalized,
+          reason: classification.reason || 'Non-official website.',
+        });
+        continue;
+      }
+
+      return {
+        websiteUrl: normalized,
+        extractedFromTag: key,
+        rejectedUrls,
+      };
+    }
+  }
+
+  return {
+    websiteUrl: null,
+    extractedFromTag: null,
+    rejectedUrls,
+  };
 }
 
 function sanitizeSourcePhone(rawPhone?: string | null): string | null {
@@ -727,8 +817,7 @@ export class OverpassProvider implements DiscoveryProvider {
           ? el.center.lon
           : null;
 
-      const websiteRaw =
-        tags.website || tags['contact:website'] || tags.url || null;
+      const extractedWebsite = extractWebsiteFromOsmTags(tags);
       const phoneRaw =
         tags.phone || tags['contact:phone'] || tags['contact:mobile'] || null;
       const emailRaw = tags.email || tags['contact:email'] || null;
@@ -754,7 +843,7 @@ export class OverpassProvider implements DiscoveryProvider {
         city,
         state: tags['addr:state'] || tags['addr:province'] || '',
         country: tags['addr:country'] || inferredCountry || '',
-        website_url: sanitizeSourceWebsite(websiteRaw),
+        website_url: extractedWebsite.websiteUrl,
         public_phone: sanitizeSourcePhone(phoneRaw),
         public_email: emailRaw && emailRaw.includes('@') ? emailRaw.trim() : null,
         source_name: 'OpenStreetMap (Overpass)',
@@ -765,6 +854,7 @@ export class OverpassProvider implements DiscoveryProvider {
         latitude,
         longitude,
         verification_status: 'source_listed',
+        website_discovery_source: extractedWebsite.extractedFromTag ? 'osm_tag' : null,
         evidence_type: 'osm_directory_listing',
         raw_tags: tags,
       };

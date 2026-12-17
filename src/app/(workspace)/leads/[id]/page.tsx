@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -41,6 +42,7 @@ export default function LeadDetailsPage() {
   const [activities, setActivities] = useState<Activity[]>([]);
   const [loading, setLoading] = useState(true);
   const [runningAudit, setRunningAudit] = useState(false);
+  const [discoveringWebsite, setDiscoveringWebsite] = useState(false);
   const [runningAi, setRunningAi] = useState(false);
   const [generatingPitches, setGeneratingPitches] = useState(false);
 
@@ -115,6 +117,56 @@ export default function LeadDetailsPage() {
       toast({ title: 'Audit error', description: err instanceof Error ? err.message : 'Network error.', variant: 'error' });
     } finally {
       setRunningAudit(false);
+    }
+  };
+
+  const handleDiscoverWebsite = async () => {
+    setDiscoveringWebsite(true);
+    try {
+      const res = await apiFetch(`/api/leads/${params.id}/discover-website`, { method: 'POST' });
+      const { data, errorMessage } = await readApiJson<{
+        discovery?: {
+          websiteUrl?: string | null;
+          verificationStatus?: string;
+          confidenceScore?: number;
+        };
+      }>(res);
+      if (!res.ok) {
+        toast({
+          title: 'Website discovery failed',
+          description: errorMessage || undefined,
+          variant: 'error',
+        });
+        return;
+      }
+
+      const d = data?.discovery;
+      if (d?.verificationStatus === 'website_verified' && d.websiteUrl) {
+        toast({
+          title: 'Official website verified',
+          description: `${d.websiteUrl} (${d.confidenceScore ?? 0}/100 confidence)`,
+          variant: 'success',
+        });
+      } else if (d?.websiteUrl) {
+        toast({
+          title: 'Candidate website found (unverified)',
+          description: `${d.websiteUrl} (${d.confidenceScore ?? 0}/100 confidence)`,
+        });
+      } else {
+        toast({
+          title: 'No official website found',
+          description: 'Checked OpenStreetMap tags, web search, and brand domains.',
+        });
+      }
+      void loadLead();
+    } catch (err) {
+      toast({
+        title: 'Website discovery failed',
+        description: err instanceof Error ? err.message : 'Network error.',
+        variant: 'error',
+      });
+    } finally {
+      setDiscoveringWebsite(false);
     }
   };
 
@@ -263,8 +315,17 @@ export default function LeadDetailsPage() {
   }
 
   const audit = lead.latest_audit;
+  const websiteDiscovery = lead.latest_website_discovery;
   const analysis = lead.latest_analysis;
   const pitches = lead.pitches || [];
+  const confidenceScore =
+    typeof lead.website_confidence === 'number'
+      ? lead.website_confidence
+      : websiteDiscovery?.extracted_content?.confidence_score ?? null;
+  const showRetryWebsiteDiscovery =
+    !lead.website_url ||
+    lead.verification_status === 'website_not_found' ||
+    lead.verification_status === 'website_unverified';
 
   return (
     <div className="space-y-6">
@@ -306,12 +367,27 @@ export default function LeadDetailsPage() {
                     href={lead.website_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-indigo-600 font-medium hover:underline"
+                    className="inline-flex items-center gap-1 text-indigo-600 font-medium hover:underline break-all"
                   >
-                    {lead.website_url} <ExternalLink className="w-3.5 h-3.5" />
+                    {lead.website_url} <ExternalLink className="w-3.5 h-3.5 shrink-0" />
                   </a>
                 ) : (
-                  <span className="text-slate-400">Not listed</span>
+                  <span className="text-slate-500">No verified official website found</span>
+                )}
+                {showRetryWebsiteDiscovery && (
+                  <div className="mt-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={handleDiscoverWebsite}
+                      disabled={discoveringWebsite}
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${discoveringWebsite ? 'animate-spin' : ''}`}
+                      />
+                      {discoveringWebsite ? 'Searching Website...' : 'Retry Website Discovery'}
+                    </Button>
+                  </div>
                 )}
               </div>
               <div>
@@ -321,7 +397,7 @@ export default function LeadDetailsPage() {
                 </p>
               </div>
               <div className="sm:col-span-2 space-y-1.5">
-                <p className="text-xs text-slate-500">Source Provenance &amp; Verification</p>
+                <p className="text-xs text-slate-500">Source Provenance &amp; Website Verification</p>
                 <div className="flex flex-wrap gap-2 items-center">
                   {lead.verification_status && (
                     <Badge
@@ -329,12 +405,42 @@ export default function LeadDetailsPage() {
                         lead.verification_status === 'contact_verified' ||
                         lead.verification_status === 'website_verified'
                           ? 'success'
-                          : lead.verification_status === 'insufficient_evidence'
+                          : lead.verification_status === 'website_unverified' ||
+                            lead.verification_status === 'insufficient_evidence'
                           ? 'warning'
                           : 'secondary'
                       }
                     >
                       {lead.verification_status.replace(/_/g, ' ')}
+                    </Badge>
+                  )}
+                  {confidenceScore !== null && (
+                    <Badge
+                      variant={
+                        confidenceScore >= 65
+                          ? 'success'
+                          : confidenceScore >= 35
+                          ? 'warning'
+                          : 'secondary'
+                      }
+                    >
+                      Confidence: {confidenceScore}/100
+                    </Badge>
+                  )}
+                  {(lead.website_discovery_source ||
+                    websiteDiscovery?.extracted_content?.discovery_source) && (
+                    <Badge variant="secondary">
+                      Website Source:{' '}
+                      {(
+                        lead.website_discovery_source ||
+                        websiteDiscovery?.extracted_content?.discovery_source ||
+                        ''
+                      ).replace(/_/g, ' ')}
+                    </Badge>
+                  )}
+                  {lead.website_verified_at && (
+                    <Badge variant="secondary">
+                      Checked: {new Date(lead.website_verified_at).toLocaleDateString()}
                     </Badge>
                   )}
                   {lead.source_provider && (
@@ -366,6 +472,32 @@ export default function LeadDetailsPage() {
                     </Badge>
                   ))}
                 </div>
+                {websiteDiscovery?.extracted_content && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-600 space-y-1 mt-2">
+                    {websiteDiscovery.extracted_content.site_title && (
+                      <p>
+                        <strong className="text-slate-800">Verified Title:</strong>{' '}
+                        {websiteDiscovery.extracted_content.site_title}
+                      </p>
+                    )}
+                    {websiteDiscovery.extracted_content.matched_signals?.length > 0 && (
+                      <p>
+                        <strong className="text-slate-800">Matched Signals:</strong>{' '}
+                        {websiteDiscovery.extracted_content.matched_signals
+                          .map((s) => s.replace(/_/g, ' '))
+                          .join(', ')}
+                      </p>
+                    )}
+                    {websiteDiscovery.extracted_content.rejected_candidates &&
+                      websiteDiscovery.extracted_content.rejected_candidates.length > 0 && (
+                        <p className="text-slate-500">
+                          Filtered/rejected{' '}
+                          {websiteDiscovery.extracted_content.rejected_candidates.length}{' '}
+                          non-official or mismatched candidate URL(s).
+                        </p>
+                      )}
+                  </div>
+                )}
               </div>
             </CardContent>
           </Card>

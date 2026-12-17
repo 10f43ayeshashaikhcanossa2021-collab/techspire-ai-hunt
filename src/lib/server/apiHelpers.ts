@@ -71,12 +71,32 @@ export function handleApiError(
   fallbackMessage = 'Internal server error.',
   defaultStatus = 500
 ) {
-  const errStatus = (err as { status?: number })?.status;
+  const errMeta = err as {
+    status?: number;
+    firestoreOperation?: string;
+    firestoreCollection?: string;
+    firestoreDocPath?: string;
+    firestoreDatabaseId?: string;
+    firestoreMethod?: string;
+  };
+  const errStatus = errMeta?.status;
   const status =
     typeof errStatus === 'number' && errStatus >= 400 && errStatus < 600
       ? errStatus
       : defaultStatus;
   const message = err instanceof Error && err.message ? err.message : fallbackMessage;
-  console.error(`[API ${routeLabel}]`, { status, message });
+  console.error(`[API ${routeLabel}]`, {
+    status,
+    message,
+    ...(errMeta?.firestoreOperation
+      ? {
+          firestoreOperation: errMeta.firestoreOperation,
+          firestoreCollection: errMeta.firestoreCollection || null,
+          firestoreDocPath: errMeta.firestoreDocPath || null,
+          firestoreDatabaseId: errMeta.firestoreDatabaseId || null,
+          firestoreMethod: errMeta.firestoreMethod || null,
+        }
+      : {}),
+  });
   return apiError(message, status);
 }

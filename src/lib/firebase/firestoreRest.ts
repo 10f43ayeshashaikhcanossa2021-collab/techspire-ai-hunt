@@ -121,6 +121,13 @@ function stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+export interface FirestoreRequestContext {
+  operation: 'get' | 'list' | 'create' | 'update' | 'batch_commit' | 'delete';
+  collection: string;
+  docId?: string;
+  documentPath?: string;
+}
+
 export interface FirestoreDebugInfo {
   httpMethod: string;
   endpointUrl: string;
@@ -140,12 +147,27 @@ export interface FirestoreDebugInfo {
 export class FirestoreRestError extends Error {
   status: number;
   firestoreDebug: FirestoreDebugInfo;
+  firestoreOperation?: string;
+  firestoreCollection?: string;
+  firestoreDocPath?: string;
+  firestoreDatabaseId?: string;
+  firestoreMethod?: string;
 
-  constructor(message: string, status: number, firestoreDebug: FirestoreDebugInfo) {
+  constructor(
+    message: string,
+    status: number,
+    firestoreDebug: FirestoreDebugInfo,
+    operation?: string
+  ) {
     super(message);
     this.name = 'FirestoreRestError';
     this.status = status;
     this.firestoreDebug = firestoreDebug;
+    this.firestoreOperation = operation;
+    this.firestoreCollection = firestoreDebug.collection || undefined;
+    this.firestoreDocPath = firestoreDebug.documentPath || undefined;
+    this.firestoreDatabaseId = firestoreDebug.databaseId;
+    this.firestoreMethod = firestoreDebug.httpMethod;
   }
 }
 
@@ -205,6 +227,14 @@ export class FirestoreRestClient {
     };
   }
 
+  getDatabaseInfo(): { projectId: string; databaseId: string; rootDocumentPath: string } {
+    return {
+      projectId: this.projectId,
+      databaseId: this.databaseId,
+      rootDocumentPath: this.rootDocumentPath,
+    };
+  }
+
   getDocumentPath(collectionName: string, docId: string): string {
     return `${this.rootDocumentPath}/${collectionName}/${docId}`;
   }
@@ -220,8 +250,9 @@ export class FirestoreRestClient {
   private async requestJson<T>(
     url: string,
     init: RequestInit,
-    context?: { collection?: string; documentPath?: string }
+    context?: FirestoreRequestContext
   ): Promise<T> {
+    const method = (init.method || 'GET').toUpperCase();
     const headers = new Headers(init.headers);
     const hasBearerToken = Boolean(this.idToken && this.idToken.trim().length > 0);
     headers.set('Authorization', `Bearer ${this.idToken}`);
@@ -262,13 +293,20 @@ export class FirestoreRestClient {
       const claims = hasBearerToken
         ? decodeJwtClaimsSafe(this.idToken)
         : { uid: null, emailVerified: null };
+      const docPath =
+        context?.documentPath ||
+        (context?.docId
+          ? this.docPath(context.collection, context.docId)
+          : context?.collection
+          ? `${this.rootDocumentPath}/${context.collection}`
+          : this.rootDocumentPath);
       const debugInfo: FirestoreDebugInfo = {
-        httpMethod: (init.method || 'GET').toUpperCase(),
+        httpMethod: method,
         endpointUrl: url,
         projectId: this.projectId,
         databaseId: this.databaseId,
         collection: context?.collection || null,
-        documentPath: context?.documentPath || null,
+        documentPath: docPath,
         hasBearerToken,
         tokenUid: claims.uid,
         tokenEmailVerified: claims.emailVerified,
@@ -279,10 +317,27 @@ export class FirestoreRestClient {
           ? errObj.error.details
           : undefined,
       };
+      console.error('[FirestoreRestClient] Request failed:', {
+        status: res.status,
+        method,
+        operation: context?.operation || 'unknown',
+        collection: debugInfo.collection,
+        docId: context?.docId || null,
+        docPath,
+        projectId: this.projectId,
+        databaseId: this.databaseId,
+        firestoreStatus: debugInfo.firestoreStatus,
+        hasBearerToken,
+        message: errMsg,
+      });
+      const targetLabel = context
+        ? `${context.operation} ${context.collection}${context.docId ? `/${context.docId}` : ''} on db=${this.databaseId}`
+        : `db=${this.databaseId}`;
       throw new FirestoreRestError(
-        `Firestore REST error (${res.status}): ${errMsg}`,
+        `Firestore REST error (${res.status}) [${targetLabel}]: ${errMsg}`,
         res.status,
-        debugInfo
+        debugInfo,
+        context?.operation
       );
     }
 
@@ -306,7 +361,7 @@ export class FirestoreRestClient {
       const doc = await this.requestJson<FirestoreDocument>(
         this.docUrl(collectionName, docId),
         { method: 'GET' },
-        { collection: collectionName, documentPath: this.docPath(collectionName, docId) }
+        { operation: 'get', collection: collectionName, docId, documentPath: this.docPath(collectionName, docId) }
       );
       return this.decodeDocument<T>(doc, docId);
     } catch (error) {
@@ -355,7 +410,8 @@ export class FirestoreRestClient {
             },
           },
         }),
-      }
+      },
+      { operation: 'list', collection: collectionName }
     );
 
     let items = (Array.isArray(rows) ? rows : [])
@@ -459,7 +515,7 @@ export class FirestoreRestClient {
         method: 'POST',
         body: JSON.stringify({ writes: [write] }),
       },
-      { collection: collectionName, documentPath }
+      { operation: 'create', collection: collectionName, docId: id, documentPath }
     );
 
     const serverTime = commitRes.writeResults?.[0]?.updateTime || new Date().toISOString();
@@ -520,7 +576,7 @@ export class FirestoreRestClient {
         method: 'POST',
         body: JSON.stringify({ writes: [write] }),
       },
-      { collection: collectionName, documentPath }
+      { operation: 'update', collection: collectionName, docId, documentPath }
     );
 
     const updated = await this.getDoc<T>(collectionName, docId);
@@ -577,20 +633,29 @@ export class FirestoreRestClient {
     });
 
     const CHUNK_SIZE = 500;
+    const collectionsLabel = Array.from(new Set(ops.map((o) => o.collection))).join(',');
     for (let i = 0; i < writes.length; i += CHUNK_SIZE) {
       const chunk = writes.slice(i, i + CHUNK_SIZE);
-      await this.requestJson<FirestoreCommitResponse>(`${this.baseUrl}:commit`, {
-        method: 'POST',
-        body: JSON.stringify({ writes: chunk }),
-      });
+      await this.requestJson<FirestoreCommitResponse>(
+        `${this.baseUrl}:commit`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ writes: chunk }),
+        },
+        { operation: 'batch_commit', collection: collectionsLabel || 'multi' }
+      );
     }
   }
 
   async deleteDoc(collectionName: string, docId: string): Promise<void> {
     try {
-      await this.requestJson<unknown>(this.docUrl(collectionName, docId), {
-        method: 'DELETE',
-      });
+      await this.requestJson<unknown>(
+        this.docUrl(collectionName, docId),
+        {
+          method: 'DELETE',
+        },
+        { operation: 'delete', collection: collectionName, docId }
+      );
     } catch (error) {
       if ((error as { status?: number })?.status === 404) {
         return;

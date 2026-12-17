@@ -25,7 +25,9 @@ test('firestore.rules enforces global default deny and zero-trust invariants', (
   assert.match(rules, /match \/organisations\/\{organisationId\}[\s\S]*organisationId == \('org_' \+ request\.auth\.uid\)[\s\S]*resource == null/);
   assert.match(rules, /match \/memberships\/\{membershipId\}[\s\S]*resource == null && membershipId == \('org_' \+ request\.auth\.uid \+ '_' \+ request\.auth\.uid\)/);
   assert.match(rules, /match \/workspace_invites\/\{inviteId\}[\s\S]*invited_email == request\.auth\.token\.email\.lower\(\)/);
-  assert.match(rules, /'source_provider', 'source_record_id', 'source_url', 'source_verified_at', 'latitude', 'longitude', 'verification_status'/);
+  assert.match(rules, /'source_provider', 'source_record_id', 'source_url', 'source_verified_at', 'latitude', 'longitude', 'verification_status', 'website_confidence', 'website_discovery_source', 'website_verified_at'/);
+  assert.match(rules, /'website_unverified', 'website_not_found'/);
+  assert.match(rules, /evidence_kind in \['source', 'website_audit', 'website_discovery'\]/);
   assert.match(rules, /function optStr\(val, maxLen\)/);
   assert.match(rules, /function optNum\(val, minVal, maxVal\)/);
   const isValidLeadBlock = rules.match(/function isValidLead\(data\)[\s\S]*?&& data\.updated_at is timestamp;\s*\}/);
@@ -176,7 +178,10 @@ test('authorized org member satisfies leads/businesses/research_jobs/research_ev
     source_verified_at: '2026-12-16T18:00:00.000Z',
     latitude: 19.1241574,
     longitude: 72.8257719,
-    verification_status: 'source_listed',
+    verification_status: 'website_verified',
+    website_confidence: 85,
+    website_discovery_source: 'osm_tag',
+    website_verified_at: '2026-12-16T18:00:00.000Z',
     status: 'new',
     pipeline_stage: 'New',
     notes: '',
